@@ -50,13 +50,13 @@ A report without evidence is of no use. Run a command against the live catalog a
 `rashid check` accepts a local path or published HTTPS URL and cites spec rule IDs in its findings. Inside a catalog managed by the CLI, use `portolan check`.
 
 ```bash
-uvx --from 'rashid>=0.4.0,<0.5.0' rashid check ./catalog --summary
+uvx --from 'rashid>=0.5.1,<0.6.0' rashid check ./catalog --summary
 ```
 
 For published catalogs, rashid follows links and runs live checks:
 
 ```bash
-uvx --from 'rashid>=0.4.0,<0.5.0' rashid check "$CATALOG_URL" --summary
+uvx --from 'rashid>=0.5.1,<0.6.0' rashid check "$CATALOG_URL" --summary
 ```
 
 Use `curl` and `jq` to show metadata fields, or DuckDB to inspect data.

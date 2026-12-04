@@ -215,7 +215,7 @@ portolan push --verbose
 
 `--workers` sets the number of parallel collections and has no cap. `--concurrency` sets the concurrent uploads within a collection and defaults to 8. On a home network, leave `--adaptive` on and lower `--chunk-concurrency` before you raise anything.
 
-After the push, check the published catalog with standalone rashid 0.4.0.
+After the push, check the published catalog with standalone rashid 0.5.1.
 The host must honor range requests for files read in parts (PORTO-CORE-043)
 and provide CORS headers for metadata and assets (PORTO-CORE-045).
 
