@@ -64,7 +64,7 @@ GH_FLAG_RE = re.compile(r"(?m)^\s+(?:-[A-Za-z], )?(--[a-z][a-z0-9-]*)")
 
 SHELL_LANGS = {"bash", "sh", "shell", "zsh", ""}
 TARGET_COMMANDS = {"portolan", "rashid", "gh"}
-CLICK_ROOTS = {"portolan": "portolan_cli:cli", "rashid": "rashid.cli:main"}
+CLICK_ROOTS = {"portolan": "portolan_cli:cli", "rashid": "rashid_core.cli:main"}
 
 # Options the CLI enforces at runtime rather than through Click's
 # `required`. portolan init prompts for a license unless --auto or --json
@@ -585,7 +585,7 @@ def check_pins(pins: dict, client: httpx.Client, blocking: bool) -> tuple[list[F
 
 def load_ptl_ids() -> set[str] | None:
     try:
-        registry = importlib.import_module("rashid.registry")
+        registry = importlib.import_module("rashid_core.registry")
     except ImportError:
         return None
     return set(registry.CHECKS)
@@ -698,7 +698,7 @@ def bootstrap(root: Path, argv: list[str]) -> None:
     if os.environ.get("CHECK_DRIFT_BOOTSTRAPPED") or shutil.which("uv") is None:
         return
     try:
-        importlib.import_module("rashid.registry")
+        importlib.import_module("rashid_core.registry")
         return
     except ImportError:
         pass
