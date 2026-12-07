@@ -21,9 +21,11 @@ Unless the publisher provides another browser, use the [canonical Portolan brows
 https://browser.portolan-sdi.org/#/external/<host>/<path-to-json>
 ```
 
-Remove `https://` from the JSON URL and preserve any escaping in its path. Do not encode the entire URL as one path segment. The pinned browser's [route configuration](https://github.com/portolan-sdi/portolan-browser/blob/93406b6/config.js) and [URL conversion code](https://github.com/portolan-sdi/portolan-browser/blob/93406b6/src/store/index.js) define this format. If the publisher uses a custom browser, ask for its URL template with a placeholder for the full JSON URL.
+Remove `https://` from the JSON URL and preserve any escaping in its path. Do not encode the entire URL as one path segment. The pinned browser's [route configuration](https://github.com/portolan-sdi/portolan-browser/blob/8b05bc9/config.js) and [URL conversion code](https://github.com/portolan-sdi/portolan-browser/blob/8b05bc9/src/store/index.js) define this format. If the publisher uses a custom browser, ask for its URL template with a placeholder for the full JSON URL.
 
 When you generate `links`, update the entries your generator owns without adding duplicates or removing existing links. Preserve structural links, other HTML alternates, translated catalogs, and existing `about` links. Each browser link must open that specific catalog or collection. If a target is missing, report it rather than inventing a URL.
+
+The pinned browser recovers from some broken links, so a link that ends on the right page can still be wrong. When an external URL fails to load, the browser rewrites a `source.coop` host to `data.source.coop`, or looks for `catalog.json` and `collection.json` beside the URL and its parent and redirects to the one it finds. Open each generated link and confirm that the page loads without a recovery notice.
 
 ## README generation
 
