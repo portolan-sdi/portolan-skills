@@ -89,12 +89,14 @@ View each saved thumbnail before grading it.
   - Default palettes differ across sibling collections.
   - Across the catalog, three or more visualizations show different aspects of the data, unless the data is only geometry.
   - No tileset starts above its full-extent zoom (`starts_above_full_extent`).
+  - No style has a circle layer that draws polygon or line vertices (`unfiltered_vertex_circles`).
 - **B.** Each collection has a good thumbnail and one default style, with minor defects such as a failed visual check, an undescribed style, or a shared palette.
 - **D.** The catalog has at least one of these defects:
   - A geospatial collection with no thumbnail, a blank one, or one that returns 404.
   - A legend that lists values the data does not have.
   - Styles that paint each feature the same flat color.
   - A blank first view, because the tiles start above the full-extent zoom.
+  - A circle layer on a polygon or line source without a geometry-type filter. The map draws a dot at every vertex (`unfiltered_vertex_circles`).
 
 ### 6. Organization
 

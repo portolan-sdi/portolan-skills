@@ -234,6 +234,7 @@ rashid does not parse style bodies. These appear only when you render, and `port
 * `circle-color: #ffffff` against a white background.
 * A `symbol` layer with no `glyphs` endpoint, which crashes MapLibre GL Native outright.
 * `match` labels mixing types. MapLibre requires all-integer or all-string, so floats, or integers beside a string, return HTTP 400.
+* A `circle` layer on a polygon or line source with no `["geometry-type"]` filter. MapLibre draws it at every vertex. Each polygon or line then shows a ring of dots. Add `"filter": ["match", ["geometry-type"], ["Point", "MultiPoint"], true, false]`. `reference/tools/fix_styles.py` adds it.
 
 Render every collection and look at the images. That is the only gate that catches these.
 
