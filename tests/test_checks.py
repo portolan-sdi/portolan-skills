@@ -116,6 +116,51 @@ def test_end_to_end_fixture(drift, fixtures, fake_cli, monkeypatch):
     assert "3 findings" in text
 
 
+def _run_without_rashid(drift, fixtures, fake_cli, monkeypatch):
+    import contextlib
+    import io
+
+    def load(spec):
+        if spec == drift.CLICK_ROOTS["rashid"]:
+            raise ImportError(spec)
+        return fake_cli
+
+    monkeypatch.setattr(drift, "load_click_root", load)
+    monkeypatch.setattr(drift, "load_ptl_ids", lambda: {"PTL-DAT-008"})
+    monkeypatch.setattr(drift, "GhHelp", lambda: type("G", (), {"available": False})())
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        drift.run(fixtures, offline=True, mode="pr")
+    return out.getvalue()
+
+
+def test_missing_rashid_module_after_bootstrap_blocks(drift, fixtures, fake_cli, monkeypatch):
+    """The bootstrap installed the pin, so a failed import is a finding, not a skip."""
+    monkeypatch.setenv("CHECK_DRIFT_BOOTSTRAPPED", "1")
+    text = _run_without_rashid(drift, fixtures, fake_cli, monkeypatch)
+    assert "pins.toml:1: rashid-environment rashid 0.1.8 has no module rashid_core.cli" in text
+    assert "4 findings" in text
+
+
+def test_missing_rashid_without_bootstrap_is_a_note(drift, fixtures, fake_cli, monkeypatch):
+    monkeypatch.delenv("CHECK_DRIFT_BOOTSTRAPPED", raising=False)
+    text = _run_without_rashid(drift, fixtures, fake_cli, monkeypatch)
+    assert "rashid-environment" not in text
+    assert "note: rashid is not installed, command checks skipped" in text
+
+
+def test_rashid_module_matches_the_installed_distribution(drift):
+    """Catch a rename like rashid 0.5's move to rashid_core. CI installs the pin."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        version("rashid")
+    except PackageNotFoundError:
+        pytest.skip("rashid is not installed")
+    assert drift.load_click_root(drift.CLICK_ROOTS["rashid"]).name == "main"
+    assert drift.load_ptl_ids()
+
+
 def test_isolated_cli_reports_findings(drift, tmp_path, monkeypatch):
     import json
     import subprocess

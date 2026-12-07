@@ -5,11 +5,11 @@ From microsoft-ml-road-detections (tools/validate_with_data.py). Generalized
 as a reference; edit the constants under "What a new catalog must change".
 
 The published catalog keeps its absolute bucket glob (PORTO-FMT-064).
-After publishing, run rashid 0.4.0 against the catalog URL to list the glob
+After publishing, run rashid 0.5.2 against the catalog URL to list the glob
 anonymously and sample partition footers.
 
 This builds a throwaway tree with local hrefs and symlinked partitions.
-rashid 0.4.0 checks every file matched by the local relative glob and
+rashid 0.5.2 checks every file matched by the local relative glob and
 reports PTL-PRT-002 at /partition:glob because the glob is relative.
 The run requires that finding on the rewritten collection and fails on
 any other error, including data errors.

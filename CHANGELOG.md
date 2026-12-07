@@ -32,8 +32,22 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   SQL paths, reuses earlier SQL setup, installs Python dependencies, and
   gives rashid a separate timeout.
 
+- The weekly drift check passes again (#140). The skills track portolan-cli
+  0.10.0, rashid 0.5.2, source-coop-cli 0.4.1, and the current template,
+  registry, and browser commits. The checker imports rashid as `rashid_core`,
+  the module name since rashid 0.5.0. A pinned rashid that it cannot import
+  is now a finding instead of a skipped check.
+
 ### Changed
 
+- `sourcecoop` signs in with `source-coop auth login`, looks up the product
+  and the user's role with `product view` and `member list`, and matches the
+  0.4 error messages.
+- `portolan-cli` and `portolan-migrate` state that portolan-cli 0.10.0 stamps
+  the v0.3.0 schema URI and checks with rashid 0.5, and that `add` fails on a
+  CRS it cannot transform.
+- `portolan-bootstrap` warns that the browser now recovers from some broken
+  links, so a generated link must load without a recovery notice.
 - `portolan-bootstrap` grades the catalog with `catalog-grader` instead of
   the specification's grader page.
 - `portolan-bootstrap` sets CORS and asks about access logging

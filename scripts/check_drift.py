@@ -12,6 +12,7 @@ in pins.toml:
 - cli-command, cli-flag, cli-required: every `portolan ...` line in a bash
   fence names a command and flags that the pinned portolan-cli accepts.
 - rashid-flag: same for `rashid ...` lines against the pinned rashid.
+  rashid-environment blocks when the bootstrapped rashid cannot be imported.
 - gh-flag: every `gh ...` line uses flags that `gh <cmd> --help` lists.
 - porto-id: every PORTO-CORE-NNN or PORTO-FMT-NNN id exists in the spec
   manifest at the pinned tag.
@@ -64,7 +65,10 @@ GH_FLAG_RE = re.compile(r"(?m)^\s+(?:-[A-Za-z], )?(--[a-z][a-z0-9-]*)")
 
 SHELL_LANGS = {"bash", "sh", "shell", "zsh", ""}
 TARGET_COMMANDS = {"portolan", "rashid", "gh"}
-CLICK_ROOTS = {"portolan": "portolan_cli:cli", "rashid": "rashid.cli:main"}
+# rashid 0.5 ships the `rashid` command from the `rashid` metapackage, but the
+# importable module is `rashid_core`.
+RASHID_MODULE = "rashid_core"
+CLICK_ROOTS = {"portolan": "portolan_cli:cli", "rashid": f"{RASHID_MODULE}.cli:main"}
 
 # Options the CLI enforces at runtime rather than through Click's
 # `required`. portolan init prompts for a license unless --auto or --json
@@ -585,7 +589,7 @@ def check_pins(pins: dict, client: httpx.Client, blocking: bool) -> tuple[list[F
 
 def load_ptl_ids() -> set[str] | None:
     try:
-        registry = importlib.import_module("rashid.registry")
+        registry = importlib.import_module(f"{RASHID_MODULE}.registry")
     except ImportError:
         return None
     return set(registry.CHECKS)
@@ -633,6 +637,13 @@ def run(root: Path, offline: bool, mode: str) -> int:
         except ImportError:
             if name == "portolan" and shutil.which("uv"):
                 findings.extend(check_cli_isolated(root, pins["portolan-cli"]["version"]))
+            elif name == "rashid" and os.environ.get("CHECK_DRIFT_BOOTSTRAPPED"):
+                # The bootstrap installed the pinned rashid, so a failed import
+                # means the package layout moved. Skipping would pass silently.
+                findings.append(Finding(
+                    root / "pins.toml", 1, "rashid-environment",
+                    f"rashid {pins['rashid']['version']} has no module {spec.split(':')[0]}",
+                ))
             else:
                 notes.append(f"{name} is not installed, command checks skipped")
     gh = GhHelp()
@@ -698,7 +709,7 @@ def bootstrap(root: Path, argv: list[str]) -> None:
     if os.environ.get("CHECK_DRIFT_BOOTSTRAPPED") or shutil.which("uv") is None:
         return
     try:
-        importlib.import_module("rashid.registry")
+        importlib.import_module(f"{RASHID_MODULE}.registry")
         return
     except ImportError:
         pass

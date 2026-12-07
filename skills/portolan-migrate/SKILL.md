@@ -176,7 +176,7 @@ Where rashid and the spec disagree, the spec decides. File the disagreement agai
 
 ### Pin the version
 
-The template's `tests/test_conformance.py` requires rashid `>=0.1.8,<0.2.0` on `PATH`. For rashid 0.4.0, change that range to `>=0.4.0,<0.5.0` and update both version tuples. Use the same version in the repository virtualenv and CI.
+The template's `tests/test_conformance.py` requires rashid `>=0.1.8,<0.2.0` on `PATH`. For rashid 0.5.2, change that range to `>=0.5.2,<0.6.0` and update both version tuples. Use the same version in the repository virtualenv and CI.
 
 Then check which one you are invoking. `portolan check` imports rashid from the CLI's own environment, while a bare `rashid check` uses whatever is on `PATH`. They are routinely different versions on the same machine. Re-running with a newer validator and getting an identical error count is a finding. It can mean the rules you care about never ran.
 
@@ -184,11 +184,11 @@ Then check which one you are invoking. `portolan check` imports rashid from the 
 
 Every catalog and collection MUST declare the versioned Portolan schema URI in `stac_extensions` (PORTO-CORE-006). rashid reads the profile version from the **root** catalog and flags every object whose URI differs from it as `PTL-CNF-002`. Measured on a 197-object catalog by flipping only the root URI, that is 196 findings, one per object. Set the version once, at the root, and make the per-collection pass match it.
 
-Take the version from the spec release you are targeting. The CLI stamps the highest schema version the installed rashid bundles, so what it writes tracks a dependency rather than your target. portolan-cli 0.9.0 stamps v0.2.0 with its supported rashid dependency. Set the URI explicitly to v0.3.0 when targeting spec v0.3.0, and check it with standalone rashid 0.4.0. The reference generators keep the URI in a module constant so the choice is explicit.
+Take the version from the spec release you are targeting. The CLI stamps the highest schema version the installed rashid bundles, so what it writes tracks a dependency rather than your target. portolan-cli 0.10.0 requires rashid 0.5 and stamps v0.3.0. portolan-cli 0.9.0 and earlier stamped v0.2.0, so a catalog they wrote declares v0.2.0 at the root. Read the root URI before you migrate. Set it explicitly when your target differs from what the CLI writes, and check it with standalone rashid 0.5.2. The reference generators keep the URI in a module constant so the choice is explicit.
 
 ### Check staged partitions before publishing
 
-rashid 0.4.0 expands a local relative `partition:glob` and checks every matched file. A `file://` glob leaves the partitions unread. The published catalog keeps an absolute, listable bucket glob such as `s3://`, `gs://`, or `az://` (PORTO-FMT-064, PORTO-FMT-075).
+rashid 0.5.2 expands a local relative `partition:glob` and checks every matched file. A `file://` glob leaves the partitions unread. The published catalog keeps an absolute, listable bucket glob such as `s3://`, `gs://`, or `az://` (PORTO-FMT-064, PORTO-FMT-075).
 
 Build a throwaway tree that mirrors the published layout, with hrefs rewritten to relative paths and the glob rewritten to a local relative pattern. Symlink the partitions rather than copy them, then run the data pass against that tree. Checksums still match, because the symlinks point at the same files the generator measured. See `reference/tools/validate_with_data.py`.
 
@@ -309,7 +309,7 @@ Treat this as a gate. Use only the setup the documentation gives the reader, fro
 
 If a documented query fails, fix the query or delete it. Do not publish it broken.
 
-Then run rashid 0.4.0 against the published catalog. It lists the bucket glob anonymously and samples up to 64 partition footers, with up to four partitions for row ordering. It also probes the host for range support and CORS headers.
+Then run rashid 0.5.2 against the published catalog. It lists the bucket glob anonymously and samples up to 64 partition footers, with up to four partitions for row ordering. It also probes the host for range support and CORS headers.
 
 ```bash
 rashid check "$CATALOG_URL" --data-scope all

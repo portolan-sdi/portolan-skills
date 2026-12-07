@@ -19,18 +19,18 @@ Source Cooperative serves its object storage through a data proxy at `data.sourc
 source-coop --version
 ```
 
-This skill describes version 0.3.0. An older version does not refresh expired credentials. Install it with Homebrew, or with the installer script the CLI README documents:
+This skill describes version 0.4.1. Version 0.4.0 moved sign-in under `source-coop auth` and does not find a login cached by an older version. After an upgrade, run `source-coop auth login` once. Install it with Homebrew, or with the installer script the CLI README documents:
 
 ```bash
 brew install source-cooperative/tap/source-coop
 ```
 
-You also need a Source Cooperative account with write access to the repository. The user without access requests it at hello@source.coop.
+You also need a Source Cooperative account with write access to the repository. The proxy accepts a write from a member of the product or of its organization with the role `write_data`, `maintainers`, or `owners`. The user without access requests it at hello@source.coop.
 
 ## Workflow Overview
 
 1. Gather the organization and product names.
-2. Log in with `source-coop`, set the remote and the endpoint in `.env`, and export the credentials.
+2. Sign in with `source-coop auth login`, confirm the product, set the remote and the endpoint in `.env`, and export the credentials.
 3. Initialize the catalog with a license.
 4. Add files.
 5. Write metadata: contact, license, providers, `source_url`.
@@ -55,22 +55,34 @@ The same URL form works for every storage region. Source Cooperative stores repo
 
 Do not use a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/` or `s3://ca-central-1.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`.
 
-## Step 2: Log in and set the remote
+## Step 2: Sign in and set the remote
 
-`source-coop login` opens a browser for the OAuth2 authorization code flow. It caches the temporary credentials and a refresh token in the OS keyring:
+`source-coop auth login` opens a browser for the OAuth2 authorization code flow. It keeps one session for the data proxy and the source.coop API in the OS keyring, or in a file when there is no keyring. `source-coop login` is the older name for the same command:
 
 ```bash
-source-coop login
+source-coop auth login
+source-coop auth status
 ```
 
-`login` receives the OAuth2 redirect on a local port. On a machine with no browser, forward a port over SSH and give the same port to `login`:
+`auth login` receives the OAuth2 redirect on a local port. On a machine with no browser, forward a port over SSH and give the same port to `auth login`:
 
 ```bash
 ssh -L 8400:127.0.0.1:8400 user@server
-source-coop login --port 8400
+source-coop auth login --port 8400
 ```
 
 Run the second command on the server. Open the URL that it prints in a local browser.
+
+### The product
+
+The push writes into a product that already exists. Look it up, and check your role in it:
+
+```bash
+source-coop product view {org}/{product} --json
+source-coop member list {org}/{product}
+```
+
+`product view --json` gives the product's `s3_uri` and its proxy as `s3_endpoint`, which become the remote and the endpoint below. The product's member list leaves out members of the organization, so run `source-coop member list {org}` for them too. When the product does not exist, `source-coop product create {org}/{product}` creates it. Choose the data connection with care: you cannot change it after creation, and a read-only connection refuses every write.
 
 ### The remote
 
@@ -97,11 +109,11 @@ portolan config list
 eval "$(source-coop creds --format env)"
 ```
 
-The credentials expire, and the shell keeps the old values. `source-coop creds` refreshes expired credentials from the cached refresh token. When an upload fails with `AccessDenied` or `403 Forbidden`, run the `eval` line again.
+The credentials expire, and the shell keeps the old values. `source-coop creds` renews expired credentials with the cached session. When an upload fails with `AccessDenied` or `403 Forbidden`, run the `eval` line again.
 
 ### The AWS profile
 
-portolan-cli 0.9.0 reads `endpoint_url` from an AWS profile. With the
+portolan-cli 0.10.0 reads `endpoint_url` from an AWS profile. With the
 `portolan-cli[aws]` extra installed, it also runs the profile's
 `credential_process` through botocore and can refresh credentials during a
 transfer. Select the profile with `portolan push --profile source-coop`, or
@@ -215,7 +227,7 @@ portolan push --verbose
 
 `--workers` sets the number of parallel collections and has no cap. `--concurrency` sets the concurrent uploads within a collection and defaults to 8. On a home network, leave `--adaptive` on and lower `--chunk-concurrency` before you raise anything.
 
-After the push, check the published catalog with standalone rashid 0.4.0.
+After the push, check the published catalog with standalone rashid 0.5.2.
 The host must honor range requests for files read in parts (PORTO-CORE-043)
 and provide CORS headers for metadata and assets (PORTO-CORE-045).
 
@@ -244,9 +256,9 @@ AWS received the request, not the proxy. The URL in the error contains an `amazo
 
 The credentials expired, or they do not cover the prefix.
 
-1. Run `source-coop creds`. When its error includes `Run 'source-coop login'`, run `source-coop login`.
+1. Run `source-coop creds`. When its error includes `Run 'source-coop auth login'`, run `source-coop auth login`.
 2. Run `eval "$(source-coop creds --format env)"` again in the shell you push from.
-3. Check that `PORTOLAN_REMOTE` names the organization and the repository you have write access to.
+3. Check that `PORTOLAN_REMOTE` names the organization and the repository you have write access to. `source-coop member list {org}/{product}` and `source-coop member list {org}` show your role.
 4. Contact hello@source.coop for access to a different repository.
 
 ### Push stalls at 169.254.169.254
@@ -290,7 +302,7 @@ cat > .env << 'EOF'
 PORTOLAN_REMOTE=s3://nlebovits/phl-aerial-imagery/
 PORTOLAN_S3_ENDPOINT=https://data.source.coop
 EOF
-source-coop login
+source-coop auth login
 portolan add . --pmtiles
 portolan metadata init
 # Edit .portolan/metadata.yaml: contact, license, providers, source_url

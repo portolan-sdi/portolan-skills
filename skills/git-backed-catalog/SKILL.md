@@ -60,11 +60,11 @@ The pinned template declares `https://schemas.portolan-sdi.org/portolan/v0.2.0/s
 
 ### Raise the validator floor in the gate
 
-To use the pinned rashid 0.4.0, update `tests/test_conformance.py`: set `MIN_VERSION = (0, 4, 0)`, `MAX_VERSION = (0, 5, 0)`, and `SPEC = "rashid>=0.4.0,<0.5.0"`. Install the same version locally and in CI:
+To use the pinned rashid 0.5.2, update `tests/test_conformance.py`: set `MIN_VERSION = (0, 5, 2)`, `MAX_VERSION = (0, 6, 0)`, and `SPEC = "rashid>=0.5.2,<0.6.0"`. Install the same version locally and in CI:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install 'rashid>=0.4.0,<0.5.0'
+.venv/bin/pip install 'rashid>=0.5.2,<0.6.0'
 .venv/bin/rashid --version
 ```
 

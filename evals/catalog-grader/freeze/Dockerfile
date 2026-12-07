@@ -11,7 +11,7 @@ ENV UV_CACHE_DIR=/tmp/uv-cache \
     HOME=/tmp
 
 # Match pins.toml [rashid].
-ARG RASHID_VERSION=0.3.0
+ARG RASHID_VERSION=0.5.2
 RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
       uv tool install "rashid==${RASHID_VERSION}" \
  && chmod -R a+rX /opt/uv-tools \
