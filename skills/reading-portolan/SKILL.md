@@ -3,7 +3,7 @@ name: reading-portolan
 description: Use when exploring, querying, analyzing, or visualizing data from a Portolan catalog (STAC-based cloud-native geospatial data). Covers AGENTS.md and STAC metadata, assets by role, DuckDB queries over GeoParquet and Parquet, COGs, cross-dataset joins, partitioned collections, and interactive maps with PMTiles and MapLibre.
 ---
 
-<!-- drift: depends-on: portolan-spec -->
+<!-- drift: depends-on: portolan-spec, portolan-registry -->
 
 # Reading Portolan Data
 
@@ -59,9 +59,15 @@ catalog-root/
 
 Each catalog and each collection includes an `AGENTS.md` and a `README.md` (PORTO-CORE-061, PORTO-CORE-062). A `versions.json` beside them is a CLI artifact, not part of the specification. Ignore it when you read data. There is no `llms.txt` in the specification.
 
-### Crawl the catalog
+### Start inventory questions from the registry
 
-Start at `catalog.json`. Follow every link with `rel: child`. A child with `"type": "Catalog"` is a sub-catalog, so recurse into it. A child with `"type": "Collection"` is a dataset. Build the full inventory before you answer a question.
+For questions across Portolan catalogs, start with the [registry README](https://github.com/portolan-sdi/portolan-registry#consuming-catalog-metadata) and its versioned exports. Use a released line listed by the registry, such as `https://registry.portolan-sdi.org/v0.1/catalogs.json` or `catalogs.parquet` in the same directory. The JSON has one child link per registered catalog. The Parquet has one row per catalog. `coverage/index.json` indexes collection bounding boxes. Avoid the unversioned Git export and `next/` for a stable contract.
+
+Inspect the schema, export timestamp, status, nulls, and completeness flags before aggregating. Read the [schema guide](https://github.com/portolan-sdi/portolan-registry/blob/main/schema/README.md) and the schema declared by the export for column meanings. The `portolan_registry:total_size_bytes` field sums declared `file:size` on collection assets, excluding item assets. Treat this value as a partial measurement of bytes. Null means unmeasured, and `counts_partial` marks counts that are only a lower bound.
+
+### Explore only the relevant catalog branches
+
+For a question about a known collection, open that collection directly. Otherwise start at `catalog.json` and follow the relevant `rel: child` links. Read the target document's `type`: `Catalog` means a sub-catalog and `Collection` means a dataset. Build a full inventory only when the question requires one. Use registry exports to select catalogs before fetching their metadata.
 
 ```bash
 BASE=https://example.com/catalog
@@ -333,7 +339,7 @@ Use deck.gl only for 3D extrusion or analytical overlays that MapLibre cannot dr
 
 ## Workflow: Answer a question about a catalog
 
-1. Crawl `catalog.json` and every sub-catalog. List the collections.
+1. For an inventory across catalogs, read the registry's versioned exports first. Otherwise open the known collection or follow only relevant catalog branches.
 2. Read the `AGENTS.md` of each relevant collection.
 3. Read `collection.json`. Note the license, the providers, `updated`, `table:columns`, and `partition:glob`.
 4. Pick the `data` asset by role, or copy `partition:glob`, or query `items.parquet`.

@@ -133,6 +133,48 @@ Use the same profile to list the prefix and confirm what the push wrote:
 aws s3 ls s3://{org}/{product}/ --profile source-coop --recursive
 ```
 
+### CI publish via OIDC
+
+Local publishing can use `AWS_PROFILE=source-coop` with the profile above. CI uses a service account and a GitHub OpenID Connect (OIDC) token. Follow Source Cooperative's [automated access guide](https://docs.source.coop/automated-access) for the current sign-in UI and credential exchange.
+
+1. Inspect existing service accounts and workflow trust before creating another. Grant read and write access to the product through that service account.
+2. Create a GitHub environment named `source-coop`. Set its Actions variable `SOURCE_SA_ID` to the service account ID. In Source Cooperative, add a GitHub workflow sign-in for the repository and choose Environment `source-coop`.
+3. Check the repository's subject configuration with the read-only commands below. Use `sub_claim_prefix` when the response provides it. With immutable subjects, it has the form `repo:<owner>@<owner-id>/<repo>@<repo-id>`. Retain the numeric IDs.
+
+```bash
+gh api repos/{owner}/{repo}/actions/oidc/customization/sub
+gh api repos/{owner}/{repo} --jq '{owner: .owner.login, owner_id: .owner.id, repo: .name, repo_id: .id}'
+```
+
+An environment job needs the subject suffix `:environment:source-coop`, rather than `:ref:refs/heads/main`. Compare the exact trusted subject with the repository's configuration. [GitHub's OIDC reference](https://docs.github.com/en/actions/reference/security/oidc) explains immutable prefixes and custom subjects. Older repositories can use the name-only prefix. Check the format for each repository. Restrict the environment's deployment branches to the intended publishing branch.
+
+Add the credential step to the existing publish job, with `environment: source-coop` and `id-token: write`:
+
+```yaml
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: source-coop
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_ENDPOINT_URL_S3: https://data.source.coop
+    steps:
+      # Keep the repository's checkout and dependency setup steps here.
+      - name: Sign in to Source Cooperative
+        uses: aws-actions/configure-aws-credentials@a7f813323b74cca5ad725a7438839cc3654d731d # v6
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.SOURCE_SA_ID }}:role/FullAccess
+          audience: https://data.source.coop
+          sts-endpoint: https://data.source.coop/.sts
+          aws-region: us-west-2
+      # Run the repository's publishing script after sign-in.
+```
+
+Keep the existing publishing script and concurrency group. Test authentication with a read-only listing of the granted prefix before uploading. For `AccessDenied`, check the account ID, product grant, and exact subject, including the environment suffix. Do not broaden trust to bypass a mismatch.
+
 ## Step 3: Initialize Catalog
 
 `portolan init` requires a license. With `--auto` and no `--license`, it exits with `PRTLN-VAL004`. Every collection inherits the catalog license, and `portolan add` refuses a collection without one.

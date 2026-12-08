@@ -305,24 +305,28 @@ publico_arbolado	B	-60.603932,-33.906046,-60.559986,-33.881728	15.0	0	pass
 publico_barrios	A	-60.651220,-33.935211,-60.495382,-33.848971	13.17	-	pass
 ```
 
-## Step 7: Refresh checksums and push
+## Step 7: Refresh checksums and publish
 
 The thumbnail asset has `file:size` and `file:checksum`. They MUST match the
 bytes the `href` resolves to (PORTO-CORE-030). A re-render changes the bytes, so a
 collection you pushed without this step fails the checksum check. Run the fix
-from the catalog root, confirm the check is clean, then push.
+from the catalog root, confirm the check is clean, then use the catalog's
+documented publishing path.
 
 ```bash
 portolan check --fix
 portolan check
-portolan push s3://bucket/catalog
 ```
+
+Read the repository's `AGENTS.md` before publishing. For a git-backed catalog,
+use its publishing script or workflow. Use `portolan push` only when the catalog
+allows it. A thumbnail update does not change the catalog's publishing method.
 
 Write to the registered `href` by default. `portolan add` leaves a registered
 thumbnail alone. `portolan add --force-thumbnails` redraws it, unless the file is
 named `thumbnail.<ext>` or `preview.<ext>`, which the CLI treats as an image you
 chose. To change the format, delete the old file and set the asset's `href` and
-`type` together, then run the same three commands. The thumbnail media type is
+`type` together, then repeat the checks and publish. The thumbnail media type is
 `image/png`, `image/jpeg`, or `image/webp` (PORTO-CORE-026). The URL path sets
 chiitiler's output format, and `jpg` is an alias for `jpeg`.
 

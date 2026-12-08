@@ -138,6 +138,8 @@ Record findings per candidate as you go:
 
 Decide before conversion whether to build a metadata-only mirror or a full mirror.
 
+Prefer references to existing COGs, GeoParquet, and assets discovered through upstream STAC. Reuse published overviews or virtual references before building a mosaic, composite, or new resolution. A preview alone does not justify a full-resolution rebuild. Compute only the missing preview assets when the upstream data already serves the catalog's needs.
+
 A metadata-only mirror points its `data` assets at the upstream copy. A full mirror contains spec-compliant copies that you host. The Data Storage requirements apply to servers that host the catalog's own assets. They do not apply to upstream servers, and a validator MUST NOT require upstream servers to meet them (PORTO-CORE-073). A weak upstream limits what clients can do with that copy. It does not make the catalog non-conformant.
 
 So the probe measures capability. Run it on representative assets:
@@ -318,6 +320,16 @@ Keep GeoParquet in the source CRS. Reprojection belongs in the PMTiles, which ne
 Drop `lat` and `lon` columns when a geometry column has the same information. They survive extraction from tabular sources and show up in `table:columns` as noise.
 
 See [conversion-defaults.md](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/conversion-defaults.md) for format and compression defaults.
+
+### RGB imagery and collection overviews
+
+For an imagery collection, provide a collection thumbnail and a whole-extent overview when readers need one. Reuse the upstream overview first. Confirm the band order and color interpretation before rendering RGB.
+
+Preserve transparency with an alpha band or mask. If nodata marks the background, compress overviews losslessly so compression does not turn nodata into dark pixels. Avoid automatic `STATISTICS=YES` on a sparse or masked mosaic. Compute statistics over valid pixels, excluding nodata and transparent areas, and check that the result represents the imagery.
+
+See the [GDAL documentation](https://gdal.org/en/stable/drivers/raster/cog.html) for compression and overview options. Pass each creation option separately, such as `-co COMPRESS=DEFLATE -co OVERVIEW_COMPRESS=DEFLATE`. A quoted string containing several options can leave the output with unintended settings.
+
+After a build, inspect `gdalinfo` for compression, color interpretation, masks or nodata, and overview levels. Render the coarsest overview and inspect it for black backgrounds, white footprints, and washed-out colors. For Source Cooperative, open the published COG in its viewer at the default 2 to 98 percent stretch before calling the imagery done. A valid COG and a thumbnail from raw pixels do not prove the overview renders correctly.
 
 ## Quality Control Before You Publish
 
