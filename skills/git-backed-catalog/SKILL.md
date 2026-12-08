@@ -47,7 +47,7 @@ Then work through `SETUP.md` in the new repository. It is authoritative. Do not 
 7. Replace the `TODO(setup)` hrefs in the `vcs` and `issues` links the template provides. Both are absolute URLs, because the repository is outside the published catalog.
 8. Add collections.
 9. Finish: no `TODO(setup)` remains, `python3 tests/run_all.py` passes, `python3 tools/publish.py` dry-runs clean. Then delete `tests/test_setup.py` and `SETUP.md`.
-10. Outside the `portolan-sdi` organization, remove `.github/workflows/repo-checks.yml` and the `ops-sync` blocks.
+10. Outside the `portolan-sdi` organization, remove `.github/workflows/repo-checks.yml` and the `ops-sync` block from `AGENTS.md`. Replace `CLAUDE.md` with the line `@AGENTS.md` so Claude Code still loads the repository's instructions.
 
 These two guards stop you, and both are deliberate:
 
@@ -111,6 +111,8 @@ In both modes:
 * Run a scheduled check that compares the published metadata with the default branch, and fail it when they differ.
 
 [pergamino-ide-catalog](https://github.com/nlebovits/pergamino-ide-catalog) publishes on merge to Source Cooperative. See its `.github/workflows/publish.yml` and `tools/check_sync.py`.
+
+For Source Cooperative, follow [CI publish via OIDC](../sourcecoop/SKILL.md#ci-publish-via-oidc). Keep the repository's publishing script as the upload path.
 
 ### CI checks links without the bytes
 

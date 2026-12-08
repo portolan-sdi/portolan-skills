@@ -3,10 +3,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.6.0 - Unreleased
 
 ### Added
 
+- `portolan-bootstrap` adds RGB imagery and collection overview checks.
+- `sourcecoop` documents GitHub OIDC setup for CI publishing.
 - [`automated-catalog-updates`](skills/automated-catalog-updates/SKILL.md) sets
   up automated updates of a mirror on a schedule in CI or cron. Each run
   re-extracts only the collections whose source changed. The skill is a
@@ -22,6 +24,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `portolan-thumbnails` follows the catalog's publishing method.
+- `git-backed-catalog` preserves the `@AGENTS.md` import outside the organization.
 - `sourcecoop` pushes with portolan-cli 0.8.0 on the first try (#65). The skill
   sets `PORTOLAN_S3_ENDPOINT` and exports the `source-coop` credentials. It no
   longer sets `PORTOLAN_PROFILE`, because 0.8.0 ignores `credential_process`.
@@ -40,6 +44,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `reading-portolan` starts cross-catalog inventories from versioned registry exports and scopes catalog traversal to the question.
+- Plugin and marketplace manifests declare 0.6.0 so clients can detect the updated skills.
 - `sourcecoop` signs in with `source-coop auth login`, looks up the product
   and the user's role with `product view` and `member list`, and matches the
   0.4 error messages.
