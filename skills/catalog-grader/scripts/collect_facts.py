@@ -334,6 +334,28 @@ def get_column(expr) -> str | None:
     return None
 
 
+def has_geometry_type_test(flt) -> bool:
+    """True when a filter, or a direct child of its `all`, tests the geometry type."""
+    subs = flt[1:] if isinstance(flt, list) and flt and flt[0] == "all" else [flt]
+    return any(isinstance(s, list) and len(s) > 1 and (s[1] == ["geometry-type"] or s[1] == "$type") for s in subs)
+
+
+def unfiltered_vertex_circles(layers: list) -> list[str]:
+    """Circle layers that share a source with a fill or line layer and have no geometry-type filter.
+
+    MapLibre draws a circle layer at every vertex of a polygon or line feature,
+    so such a layer rings each shape in dots.
+    """
+    shaped = {(l.get("source"), l.get("source-layer")) for l in layers if l.get("type") in ("fill", "line")}
+    return [
+        l.get("id")
+        for l in layers
+        if l.get("type") == "circle"
+        and (l.get("source"), l.get("source-layer")) in shaped
+        and not has_geometry_type_test(l.get("filter"))
+    ]
+
+
 def style_facts(style: dict) -> dict:
     layers = style.get("layers") or []
     exprs: list = []
@@ -364,6 +386,7 @@ def style_facts(style: dict) -> dict:
         "data_driven": driven,
         "match_labels": match_labels,
         "literal_colors": sorted(set(colors)),
+        "unfiltered_vertex_circles": unfiltered_vertex_circles(layers),
     }
 
 
