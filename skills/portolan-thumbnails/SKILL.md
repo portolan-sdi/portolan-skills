@@ -200,7 +200,8 @@ WORK=/tmp/portolan-thumbs bash "$SKILL/scripts/render_one.sh" \
 
 Pass a format, size, and quality as the third to fifth arguments. `USE_BASEMAP`,
 `BASEMAP_URL`, and `BASEMAP_OPACITY` are environment variables. Leave
-`BASEMAP_URL` unset and the script picks one that works. See
+`BASEMAP_URL` unset and the script uses the Portolan tile service, or a
+raster basemap that works when the service does not answer. See
 [Basemap Options](#basemap-options).
 
 `buildstyle.py` rewrites the style in memory and never modifies the published
@@ -333,6 +334,46 @@ chiitiler's output format, and `jpg` is an alias for `jpeg`.
 ## Basemap Options
 
 `render_one.sh` picks a basemap for you. Set `BASEMAP_URL` only to override it.
+
+### The Portolan tile service, tried first
+
+[tiles.portolan-sdi.org](https://tiles.portolan-sdi.org/) serves vector
+basemaps, their fonts and their sprites from one public host with no API key.
+`render_one.sh` requests its style document first and uses it when the host
+answers 200. Override the style with `PORTOLAN_BASEMAP_STYLE`, or skip the
+service entirely by setting `BASEMAP_URL` to a raster template.
+
+A vector basemap keeps its place labels at every zoom. That is what tells a
+reader which city a thumbnail shows, and a raster canvas cannot offer it at an
+arbitrary extent. The service also publishes `index.json`, which lists each
+style and tile endpoint.
+
+| Style | Use |
+|---|---|
+| `protomaps-grayscale` (default) | Grey streets and water. The collection's own palette is then the only colour in the frame |
+| `protomaps-light` | Pale colour, with green parks and blue water |
+| `protomaps-white`, `protomaps-black`, `protomaps-dark` | Minimal, and for light-coloured data |
+| `overture-positron`, `overture-default`, `overture-dark` | The same three weights over Overture |
+
+Prefer the grayscale style for a thematic fill. `protomaps-light` draws its own
+green parks and blue water, which compete with the data and make a sparse layer
+read as basemap decoration.
+
+```bash
+BASEMAP_URL=https://tiles.portolan-sdi.org/basemaps/styles/protomaps-light.json \
+  bash "$SKILL/scripts/render_one.sh" publico_barrios/ "$BBOX"
+```
+
+`buildstyle.py` treats any `BASEMAP_URL` that ends in `.json` as a MapLibre
+style. It fetches the document, resolves each source's TileJSON so the style is
+self-contained, namespaces the sources and layer ids under `basemap:`, and
+copies `glyphs` and `sprite` across. `BASEMAP_OPACITY` applies to a raster
+basemap only; adjust a vector one by choosing a lighter style.
+
+### Raster fallbacks
+
+When the tile service does not answer, `pick_basemap.sh` probes the raster
+candidates below.
 
 A basemap that moves behind an API key does not fail. It answers 200 with a
 placeholder image, and the renderer uses that image in every thumbnail. A status check
