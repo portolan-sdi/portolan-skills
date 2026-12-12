@@ -19,14 +19,26 @@ BASEMAP_OPACITY="${BASEMAP_OPACITY:-0.55}"
 : "${BASEMAP_URL:=}"
 mkdir -p "$WORK"
 
-# No basemap named: find one that actually serves tiles. A provider behind a
-# new API key answers 200 with a placeholder, which a status check cannot
-# see, so pick_basemap.sh probes two distant tiles and compares them. The
-# result is cached for the run, because a batch should not re-probe per
-# collection. Set BASEMAP_URL to skip this entirely.
+# The Portolan tile service serves a vector basemap, its fonts and its
+# sprites from one public host with no API key, so it is tried first. A
+# vector basemap keeps its place labels at any zoom, which is what tells a
+# reader which city a thumbnail shows.
+: "${PORTOLAN_BASEMAP_STYLE:=https://tiles.portolan-sdi.org/basemaps/styles/protomaps-grayscale.json}"
+
+# No basemap named: use the tile service when it answers, otherwise find a
+# raster provider that actually serves tiles. A provider behind a new API
+# key answers 200 with a placeholder, which a status check cannot see, so
+# pick_basemap.sh probes two distant tiles and compares them. The result is
+# cached for the run, because a batch should not re-probe per collection.
+# Set BASEMAP_URL to skip this entirely.
 if [ "$USE_BASEMAP" = "true" ] && [ -z "$BASEMAP_URL" ]; then
     if [ -s "$WORK/basemap.url" ]; then
         BASEMAP_URL=$(cat "$WORK/basemap.url")
+    elif [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+              "$PORTOLAN_BASEMAP_STYLE")" = "200" ]; then
+        BASEMAP_URL="$PORTOLAN_BASEMAP_STYLE"
+        printf '%s\n' "$BASEMAP_URL" > "$WORK/basemap.url"
+        echo "basemap: $BASEMAP_URL" >&2
     elif BASEMAP_URL=$(bash "$HERE/pick_basemap.sh"); then
         printf '%s\n' "$BASEMAP_URL" > "$WORK/basemap.url"
         echo "basemap: $BASEMAP_URL" >&2
