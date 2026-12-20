@@ -63,6 +63,11 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `portolan cdn`, and `portolan stats` commands (portolan-cli #634,
   #422, and #395).
 
+### Removed
+
+- The ai-tells Vale gate: `.vale.ini`, the `ai-tells` workflow, its script,
+  and its pre-commit hook. The portolan-ops lychee pre-commit hook also goes.
+
 ## 0.5.0 - 2026-10-06
 
 This release moves the four pins that lagged their upstreams. It fixes the

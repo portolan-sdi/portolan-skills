@@ -22,14 +22,9 @@ any other error. Keep `PTL-PRT-002` out of `ACCEPTED`.
 After publishing, run `rashid check "$CATALOG_URL" --data-scope all` to list
 the bucket glob anonymously and sample the partition footers.
 
-<!-- A maintainer copies this record and fills the placeholders. "no
-     error-severity finding" is the result the record states, so the
-     positive form the rule asks for would change what the record claims. -->
-<!-- vale ai-tells.ContrastiveNegation = NO -->
 Last run on <PLACEHOLDER: YYYY-MM-DD> against rashid
 <PLACEHOLDER: version>: <PLACEHOLDER: N> partitions, one schema, largest row
 group <PLACEHOLDER: N> rows, no data errors.
-<!-- vale ai-tells.ContrastiveNegation = YES -->
 
 A negative control on the same date, a partition with a row group over the
 150,000-row cap (PORTO-FMT-009), made `PTL-DAT-008` fire at
