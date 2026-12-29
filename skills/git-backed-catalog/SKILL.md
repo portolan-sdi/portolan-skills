@@ -121,7 +121,7 @@ Upload the data before you publish the metadata, so that no published link point
 
 ### Stop a publish that has no licence decision
 
-Add `check_rights.py` from the `enrich-metadata` skill to `tools/`, and run it on `catalog/` in CI and before each publish, with `--public-base` set to the `public_base` of `catalog.publish.yaml`. It fails when a collection has no recorded decision to republish. [Record the licence and the decision to republish](../enrich-metadata/reference/rights.md) describes the record.
+Add `check_rights.py` from the `enrich-metadata` skill to `tools/`, and run it on `catalog/` in CI and before each publish, with `--public-base` set to the `public_base` of `catalog.publish.yaml`. Pass `--public-base` again for the bucket address and any other addresses that readers use for the same storage. It fails when a collection has no recorded decision to republish. [Record the licence and the decision to republish](../enrich-metadata/reference/rights.md) describes the record.
 
 ### Decide how metadata reaches the bucket
 

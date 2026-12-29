@@ -74,7 +74,7 @@ uv run "$SKILL/scripts/check_rights.py" ./catalog \
   --public-base "https://data.example.org/city"
 ```
 
-`--public-base` is the address that the catalog will have. The script uses it to tell your files from the publisher's. You can leave it out when the root `catalog.json` has an absolute `self` link. Give it once more for each other address of your storage, such as the `s3://` form.
+`--public-base` is the address that the catalog will have. The script uses it to tell your files from the publisher's. You can leave it out when the root `catalog.json` has an absolute `self` link. Give it once more for each other address of your storage, such as the `s3://` form. If a link-only collection refers to data with an absolute address, the check needs a base for that address scheme.
 
 It fails when a collection has no record, when the status is `unresolved`, when the decision is missing, or when a `not-allowed` or `linked-only` collection hosts data files. A blank value, a placeholder such as `TODO`, and a date that is not a date count as missing. 
 

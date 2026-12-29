@@ -31,10 +31,11 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import posixpath
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -76,17 +77,21 @@ def is_data(entry: dict) -> bool:
 def data_hrefs(doc: dict) -> list[str]:
     """Addresses of the data files that one collection or item names."""
     found = []
+    mirrors = set()
     for asset in (doc.get("assets") or {}).values():
         roles = set(asset.get("roles") or [])
         # A collection index is exempt only for that asset. Another asset
         # that names the same address as data still counts.
-        if doc.get("type") == "Collection" and "collection-mirror" in roles and "data" not in roles:
-            continue
         entries = [asset, *(a for a in (asset.get("alternate") or {}).values() if isinstance(a, dict))]
+        if doc.get("type") == "Collection" and "collection-mirror" in roles and "data" not in roles:
+            mirrors.update(entry.get("href") for entry in entries)
+            continue
         for entry in entries:
             if is_data(asset) or is_data(entry) or not roles & OWN_ROLES:
                 found.append(entry.get("href") or "")
     for link in doc.get("links") or []:
+        if link.get("rel") == "items" and link.get("href") in mirrors:
+            continue
         if link.get("rel") == "pmtiles" or is_data(link):
             found.append(link.get("href") or "")
     if doc.get("partition:glob"):
@@ -96,6 +101,23 @@ def data_hrefs(doc: dict) -> list[str]:
 
 def is_absolute(href: str) -> bool:
     return bool(urlsplit(href).scheme or urlsplit(href).netloc)
+
+
+def address_parts(href: str) -> tuple[str, str, str]:
+    url = urlsplit(href)
+    scheme = "https" if url.scheme in ("http", "https") or (not url.scheme and url.netloc) else url.scheme
+    return scheme, url.netloc.lower(), posixpath.normpath(unquote(url.path or "/"))
+
+
+def same_storage(href: str, bases: tuple[str, ...]) -> bool:
+    scheme, host, path = address_parts(href)
+    if not is_absolute(href) or scheme == "file":
+        return True
+    for base in bases:
+        base_scheme, base_host, prefix = address_parts(base)
+        if (scheme, host) == (base_scheme, base_host) and (path == prefix or path.startswith(prefix.rstrip("/") + "/")):
+            return True
+    return False
 
 
 def collection_files(collection_file: Path) -> list[str]:
@@ -152,11 +174,13 @@ def check(rights: object, files: list[str], bases: tuple[str, ...] = ()) -> list
     value = decision["decision"]
     if value not in DECISIONS:
         problems.append(f"decision must be one of {', '.join(DECISIONS)}, not {value!r}")
-    hosted = [f for f in files if not is_absolute(f) or f.startswith(bases)]
-    if value in LINK_ONLY and not bases and any(is_absolute(f) for f in files):
+    hosted = [f for f in files if same_storage(f, bases)]
+    known_schemes = {address_parts(base)[0] for base in bases}
+    unknown_schemes = {address_parts(f)[0] for f in files if is_absolute(f) and not same_storage(f, bases)} - known_schemes
+    if value in LINK_ONLY and unknown_schemes:
         problems.append(
-            f"decision is {value}, but the public URL of the catalog is not known, so the script "
-            "cannot tell your files from the publisher's. Pass --public-base"
+            f"decision is {value}, but the catalog has no public base for {', '.join(sorted(unknown_schemes))} addresses. "
+            "Pass --public-base for each address scheme so the script can tell your files from the publisher's"
         )
     if value in LINK_ONLY and hosted:
         shown = ", ".join(hosted[:3]) + (f" and {len(hosted) - 3} more" if len(hosted) > 3 else "")

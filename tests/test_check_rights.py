@@ -166,7 +166,8 @@ def test_an_unknown_base_does_not_matter_when_a_copy_is_allowed(tmp_path, capsys
 
 def test_a_second_base_can_be_named(tmp_path, capsys):
     catalog = build(tmp_path, LINKED, href="s3://bucket/city/parcels/p.parquet")
-    assert problems(capsys, catalog, *BASE)[0] == 0
+    assert problems(capsys, catalog, *BASE)[0] == 1
+    assert problems(capsys, catalog, *BASE, "--public-base", "s3://other-bucket/city")[0] == 0
     assert problems(capsys, catalog, *BASE, "--public-base", "s3://bucket/city")[0] == 1
 
 
@@ -291,3 +292,19 @@ def test_invalid_collection_json_does_not_pass(tmp_path, capsys):
     (catalog / "parcels/collection.json").write_text("{")
     code, out = problems(capsys, catalog, *BASE)
     assert code == 1 and "cannot read" in out
+
+
+def test_partition_glob_requires_a_base_with_same_scheme(tmp_path, capsys):
+    catalog = edit(build(tmp_path, LINKED, href=UPSTREAM), **{"partition:glob": "s3://bucket/city/parcels/*.parquet"})
+    code, out = problems(capsys, catalog, *BASE)
+    assert code == 1 and "no public base for s3" in out
+
+
+def test_legacy_items_link_to_mirror_is_exempt(tmp_path, capsys):
+    catalog = edit(build(tmp_path, LINKED, href=UPSTREAM), assets={"index": {"href": "./items.parquet", "roles": ["collection-mirror"]}}, links=[{"rel": "items", "href": "./items.parquet", "type": "application/vnd.apache.parquet"}])
+    assert problems(capsys, catalog, *BASE)[0] == 0
+
+
+@pytest.mark.parametrize("url", ["https://DATA.EXAMPLE.ORG/city/parcels/p.parquet", "https://data.example.org/%63ity/parcels/p.parquet", "//data.example.org/city/p.parquet"])
+def test_equivalent_storage_urls_are_hosted(tmp_path, capsys, url):
+    assert problems(capsys, build(tmp_path, LINKED, href=url), *BASE)[0] == 1
