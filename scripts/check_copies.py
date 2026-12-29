@@ -10,10 +10,13 @@
                                             skills cite, and exit 0
 
 Keep the text in the skill that owns the fact, and link to it from the other.
-To keep a copy on purpose, put this comment on the same line as either copy, or
-on the line before it:
+To keep a copied line on purpose, put this comment on that line in either
+file, or on the line before it:
 
     <!-- copy-ok: <reason of 8 or more characters> -->
+
+The exemption covers only the lines occupied by the comment and the next line.
+Mark each additional copied line if the copy spans several lines.
 
 The check finds copies, not reworded repeats. The --ids list shows where to look
 for those.
