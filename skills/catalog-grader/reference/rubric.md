@@ -4,7 +4,6 @@ rashid checks whether a catalog conforms to the specification. Use this rubric w
 
 - [README and AGENTS.md content](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/documentation.md).
 - [Data styles](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/styling.md).
-- [Catalog scope, structure, names, and maintenance](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/philosophy.md).
 - [Git repositories and CI](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/git-backed-catalogs.md).
 
 ## Compute the grade
@@ -98,7 +97,7 @@ View each saved thumbnail before grading it.
 
 ### 6. Organization
 
-- **A.** Each collection contains one dataset. Subcatalogs organize large groups by data owner or the publisher's topics at a consistent depth. Titles describe the data, and IDs are short and lowercase without leftover pipeline names. See the [catalog organization guidance](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/philosophy.md).
+- **A.** Each collection contains one dataset. Subcatalogs organize large groups by data owner or the publisher's topics at a consistent depth. Titles describe the data, and IDs are short and lowercase without leftover pipeline names.
 - **B.** One collection has an odd grouping, or an ID includes a leftover pipeline name.
 - **D.** A collection mixes datasets as sibling assets, or the catalog's structure is hard to follow because it is too flat or uses unclear categories.
 

@@ -3,8 +3,7 @@
 From pergamino-ide-catalog (tools/generate/apply_metadata.py). Generalized as
 a reference; edit the constants under "What a new catalog must change".
 
-Run this LAST, after every `add` invocation. Since portolan-cli 0.8.0 a
-collection's own metadata.yaml is authoritative for title, description,
+Run this LAST, after every `add` invocation. A collection's own metadata.yaml is authoritative for title, description,
 license, and providers, and an ancestor's metadata.yaml only fills a field the
 collection still lacks. What `add` cannot derive is metadata that lives outside
 the tree: titles and abstracts harvested from the upstream service, originators

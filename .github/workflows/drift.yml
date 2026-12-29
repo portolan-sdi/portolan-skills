@@ -14,6 +14,9 @@ on:
       - "pins.toml"
       - "scripts/**"
       - "tests/**"
+      - "AGENTS.md"
+      - "README.md"
+      - "evals/catalog-grader/freeze/Dockerfile"
       - ".github/workflows/drift.yml"
   schedule:
     - cron: "23 9 * * 1"
@@ -29,6 +32,7 @@ concurrency:
 jobs:
   drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: write
@@ -43,15 +47,22 @@ jobs:
 
       - name: Install the pinned upstreams
         run: |
-          RASHID=$(python3 -c 'import tomllib;print(tomllib.load(open("pins.toml","rb"))["rashid"]["version"])')
+          pin() { python3 -c 'import sys,tomllib;print(tomllib.load(open("pins.toml","rb"))[sys.argv[1]]["version"])' "$1"; }
+          RASHID=$(pin rashid)
+          DUCKDB=$(pin duckdb)
           uv venv .venv
           uv pip install --python .venv/bin/python \
-            "rashid==$RASHID" \
-            pytest httpx pyyaml click duckdb pillow
+            "rashid==$RASHID" "duckdb==$DUCKDB" -r tests/requirements.txt
           echo "rashid=$RASHID; the checker installs the pinned CLI separately"
 
       - name: Test the checker
         run: .venv/bin/python -m pytest tests -q
+
+      - name: Check that versions come from pins.toml
+        run: .venv/bin/python scripts/fill_versions.py --check
+
+      - name: Check for text copied between skills
+        run: .venv/bin/python scripts/check_copies.py
 
       - name: Check the skills
         id: check
