@@ -7,9 +7,10 @@
 
 usage: compare_rasters.py SOURCE CONVERTED [--histogram]
 
-Compares size, transform, CRS, band count, data types, nodata, and color
-tables. Then reads both files window by window and counts the pixels that
-differ in each band. Also reads each overview level of CONVERTED, and reports
+Compares size, transform, CRS, band count, data types, nodata, color tables,
+scales, and offsets. Band names and units that SOURCE has must also be in
+CONVERTED. Then reads both files window by window and counts the pixels that
+differ in each band, and the equal pixels whose mask differs. Also reads each overview level of CONVERTED, and reports
 a level that is empty or has values outside the range of the full raster.
 Cubic and Lanczos resampling can cause such values in a correct file.
 
@@ -50,7 +51,18 @@ def grid(ds) -> dict:
         "dtypes": list(ds.dtypes),
         "nodata": [None if n is None else str(n) for n in ds.nodatavals],
         "color_tables": [colormap(ds, b) for b in ds.indexes],
+        "scales": list(ds.scales),
+        "offsets": list(ds.offsets),
     }
+
+
+def lost_labels(source, converted) -> list[str]:
+    """Names and units that the source has and the converted file changed."""
+    return [
+        f"{key} differs"
+        for key in ("descriptions", "units")
+        if any(a and a != b for a, b in zip(getattr(source, key), getattr(converted, key)))
+    ]
 
 
 def windows(ds):
@@ -66,7 +78,7 @@ def valid(values: np.ndarray, nodata) -> np.ndarray:
 
 def compare_band(source, converted, band: int, histogram: bool) -> dict:
     nodata = converted.nodatavals[band - 1]
-    differ = kept = 0
+    differ = masked = kept = 0
     low, high = None, None
     counts: Counter | None = Counter() if histogram and converted.dtypes[band - 1][0] in "iu" else None
     for window in windows(source):
@@ -75,6 +87,8 @@ def compare_band(source, converted, band: int, histogram: bool) -> dict:
         if a.dtype.kind == "f" and b.dtype.kind == "f":
             same |= np.isnan(a) & np.isnan(b)
         differ += int((~same).sum())
+        masks = [ds.read_masks(band, window=window) for ds in (source, converted)]
+        masked += int((same & (masks[0] != masks[1])).sum())
         ok = b[valid(b, nodata)]
         kept += ok.size
         if ok.size:
@@ -87,6 +101,7 @@ def compare_band(source, converted, band: int, histogram: bool) -> dict:
     result = {
         "band": band,
         "differing_pixels": differ,
+        "differing_mask_pixels": masked,
         "gdal_checksum": {"source": source.checksum(band), "converted": converted.checksum(band)},
         "valid_pixels": kept,
         "min": low,
@@ -141,6 +156,12 @@ def main(argv: list[str] | None = None) -> int:
                     f"band {b['band']}: {b['differing_pixels']} pixels differ"
                     for b in bands if b["differing_pixels"]
                 ]
+                if before["nodata"] == after["nodata"]:
+                    problems += [
+                        f"band {b['band']}: the mask differs at {b['differing_mask_pixels']} pixels"
+                        for b in bands if b["differing_mask_pixels"]
+                    ]
+                problems += lost_labels(source, converted)
                 factors = converted.overviews(1) if converted.count else []
                 levels, found = check_overviews(args.converted, bands, factors)
                 problems += found
