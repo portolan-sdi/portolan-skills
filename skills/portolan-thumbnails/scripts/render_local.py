@@ -146,7 +146,13 @@ def raster(path, coll, key, frame, W, H):
             # Opening it explicitly prevents the warp from reading full-resolution blocks.
             left, bottom, right, top = transform_bounds("EPSG:3857", src.crs, *box)
             ratio = min((right - left) / (W * src.res[0]), (top - bottom) / (H * src.res[1]))
-            usable = [i for i, factor in enumerate(overviews) if factor <= ratio]
+            # For a whole-raster card, a preview upsampled by at most twice is
+            # suitable. A detail frame needs the full requested resolution.
+            bounds = src.bounds
+            whole = (left <= bounds.left + src.res[0] and right >= bounds.right - src.res[0]
+                     and bottom <= bounds.bottom + src.res[1] and top >= bounds.top - src.res[1])
+            maximum = ratio * 2 if whole and ratio >= 1 else ratio
+            usable = [i for i, factor in enumerate(overviews) if factor <= maximum]
             if usable:
                 src = stack.enter_context(rasterio.open(path, overview_level=usable[-1]))
         # Mixing two class codes gives a third class that is not there.

@@ -321,7 +321,7 @@ def test_raster_opens_an_overview_that_matches_the_frame(tmp_path, monkeypatch):
         return original_open(*args, **kwargs)
 
     monkeypatch.setattr(rasterio, "open", record_open)
-    im = render_local.raster(str(p), {"assets": {"data": {}}}, "data", F, 12, 8)
+    im = render_local.raster(str(p), {"assets": {"data": {}}}, "data", F, 20, 13)
     assert levels == [None, 1]
     assert pixel(im, 0.5, 1, F) == (255, 0, 0, 255)
     assert pixel(im, 2.5, 1, F) == (0, 0, 255, 255)
