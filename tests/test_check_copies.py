@@ -93,3 +93,10 @@ def test_a_long_copy_is_one_finding(copies, tmp_path):
 def test_cited_ids(copies, tmp_path):
     folder = skills(tmp_path, one="PORTO-CORE-001 PORTO-CORE-002", two="(PORTO-CORE-001)")
     assert copies.cited_ids(folder) == {"PORTO-CORE-001": {"one", "two"}}
+
+
+def test_exemption_does_not_hide_following_copied_text(copies, tmp_path):
+    other = "another paragraph has enough shared words to be reported by the checker"
+    page = f"<!-- copy-ok: both need the safety warning -->\n{TWELVE}\n{other}\n"
+    [found] = copies.find_copies(skills(tmp_path, one=page, two=f"{TWELVE}\n{other}\n"))
+    assert found.startswith("one/SKILL.md:3 = two/SKILL.md:2:")

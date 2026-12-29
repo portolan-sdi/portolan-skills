@@ -83,8 +83,16 @@ def shared_runs(a: Page, b: Page, minimum: int) -> list[tuple[int, int, int]]:
     return runs
 
 
-def is_exempt(page: Page, start: int, length: int) -> bool:
-    return any(line in page.exempt for _, line in page.words[start : start + length])
+def unexempt_runs(a: Page, b: Page, i: int, j: int, length: int, minimum: int):
+    """Split a shared run at words on explicitly exempt lines."""
+    start = 0
+    for offset in range(length):
+        if a.words[i + offset][1] in a.exempt or b.words[j + offset][1] in b.exempt:
+            if offset - start >= minimum:
+                yield offset - start, i + start, j + start
+            start = offset + 1
+    if length - start >= minimum:
+        yield length - start, i + start, j + start
 
 
 def find_copies(skills_dir: Path, minimum: int = MIN_WORDS) -> list[str]:
@@ -95,12 +103,11 @@ def find_copies(skills_dir: Path, minimum: int = MIN_WORDS) -> list[str]:
             if a.skill == b.skill:
                 continue
             for length, i, j in shared_runs(a, b, minimum):
-                if is_exempt(a, i, length) or is_exempt(b, j, length):
-                    continue
-                text = " ".join(w for w, _ in a.words[i : i + length])
-                left = f"{a.path.relative_to(skills_dir)}:{a.words[i][1]}"
-                right = f"{b.path.relative_to(skills_dir)}:{b.words[j][1]}"
-                out.append(f"{left} = {right}: {length} words: {text[:160]}")
+                for count, left_start, right_start in unexempt_runs(a, b, i, j, length, minimum):
+                    text = " ".join(w for w, _ in a.words[left_start : left_start + count])
+                    left = f"{a.path.relative_to(skills_dir)}:{a.words[left_start][1]}"
+                    right = f"{b.path.relative_to(skills_dir)}:{b.words[right_start][1]}"
+                    out.append(f"{left} = {right}: {count} words: {text[:160]}")
     return out
 
 
