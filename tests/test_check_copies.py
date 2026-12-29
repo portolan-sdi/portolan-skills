@@ -59,6 +59,25 @@ def test_exemption_in_the_second_file(copies, tmp_path):
     assert copies.find_copies(folder) == []
 
 
+@pytest.mark.parametrize("comment", ["<!-- one line -->", "<!--\n{0}\n-->", "<!-- first\nsecond --> {0}\n<!--\nthird -->"])
+def test_words_in_a_comment_are_not_skill_text(copies, tmp_path, comment):
+    hidden = comment.split("-->")[0].format(TWELVE) + "-->\n"
+    page = f"Title\n{hidden}short text\n"
+    assert copies.find_copies(skills(tmp_path, one=page, two=TWELVE)) == []
+
+
+def test_line_numbers_after_a_long_comment(copies, tmp_path):
+    [found] = copies.find_copies(skills(tmp_path, one=f"<!-- a\nb\nc --> text\n\n{TWELVE}\n", two=f"x\n<!-- d\n--> {TWELVE}\n"))
+    assert found.startswith("one/SKILL.md:5 = two/SKILL.md:3: 12 words")
+
+
+def test_exemption_over_several_lines(copies, tmp_path):
+    page = f"<!-- copy-ok: both skills need\nthe safety warning -->\n{TWELVE}\n"
+    assert copies.find_copies(skills(tmp_path, one=page, two=TWELVE)) == []
+    later = page.replace("-->\n", "-->\n\n")
+    assert len(copies.find_copies(skills(tmp_path / "later", one=later, two=TWELVE))) == 1
+
+
 def test_punctuation_does_not_hide_a_copy(copies, tmp_path):
     folder = skills(tmp_path, one=f"- {TWELVE.replace(' link ', ' link - ')}\n", two=TWELVE.replace(" page ", " page -- "))
     [found] = copies.find_copies(folder)
