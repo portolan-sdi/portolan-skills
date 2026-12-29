@@ -58,6 +58,11 @@ def changed_share(image, background):
     return float((np.abs(a - b).max(axis=2) > 8).mean())
 
 
+def opaque(image):
+    """The share of pixels that are not clear."""
+    return float((np.asarray(image)[..., 3] > 16).mean())
+
+
 def verdict(share):
     return "FAIL" if share == 0 else "SPARSE" if share < SPARSE else "PASS"
 
@@ -71,6 +76,7 @@ class Job:
     labels: bool = True
     density: tuple | None = None
     note: str = ""
+    coverage: float | None = None  # the share of valid pixels of a COG in the last image
 
     @property
     def tiles(self):
@@ -121,6 +127,8 @@ class Job:
                 self.style(), self.info["style"], self.info["data"], base, labels)
             return chiitiler(render, frame, size, self.scale), chiitiler(background, frame, size, self.scale)
         data = render_local.draw(self.info, self.coll, frame, size, self.density, self.scale)
+        if self.info["source"] == "cog" and self.density is None:
+            self.coverage = opaque(data)
         under, over = Image.new("RGBA", data.size, "#ffffff"), Image.new("RGBA", data.size)
         if base:
             # chiitiler draws the basemap in two parts, and the data goes between them.
@@ -144,21 +152,18 @@ class Job:
             empty = len(background["layers"]) == 1
             return changed_share(image, Image.new("RGB", image.size, "#ffffff") if empty else chiitiler(background, frame, size))
         data = render_local.draw(self.info, self.coll, frame, size, self.density)
-        return float((np.asarray(data)[..., 3] > 16).mean())
+        return opaque(data)
 
 
-def positions(info, exclude):
+def positions(info):
     """The bounds of the features, or None when no local or remote file gives them."""
     if info["source"] == "cog":
-        b = framing.cog_boxes(info["data"])
-    elif info["parquet"]:
+        return framing.cog_boxes(info["data"])
+    if info["parquet"]:
         if not info["parquet"].startswith(read_collection.REMOTE) and not os.path.exists(info["parquet"]):
             return None
-        b = framing.parquet_boxes(info["parquet"])
-    else:
-        return None
-    b = framing.outside(b, exclude)
-    return framing.unwrap(b) if b.shape[1] else None
+        return framing.parquet_boxes(info["parquet"])
+    return None
 
 
 def candidates(info, pos, size, mode, rank):
@@ -308,13 +313,23 @@ def main(argv=None):
         print(missing, file=sys.stderr)
 
     fixed = a.bbox or a.center or a.full
-    pos = positions(info, a.exclude) if a.density or a.data or not fixed else None
-    if a.data and pos is not None:
+    pos = positions(info) if a.density or a.data or not fixed else None
+    whole = True
+    if a.data and pos is not None and pos.shape[1]:
         # The collection's extent does not describe one item or one partition.
-        info["bbox"] = [float(v) for v in (*pos[:2].min(1), *pos[2:].max(1))]
+        if info["source"] == "geoparquet":
+            info["bbox"], whole = framing.parquet_extent(info["parquet"], pos)
+        elif info["source"] == "cog":
+            b = framing.unwrap(pos)
+            info["bbox"] = [float(v) for v in (*b[:2].min(1), *b[2:].max(1))]
+    if pos is not None:
+        pos = framing.outside(pos, a.exclude)
+        pos = framing.unwrap(pos) if pos.shape[1] else None
     if a.density and pos is None:
         raise SystemExit("--density needs a GeoParquet file")
     job = Job(info, coll, base, a.scale, not a.no_labels, framing.middles(pos) if a.density else None, missing)
+    if not whole:
+        job.add_note("the frame comes from a sample of the features, because the file has too many to read and states no bbox")
     if not a.density and render_local.own_palette(info, coll):
         job.add_note("colors from the color table in the file; portolan-browser does not read it, so add classification:classes")
     try:
@@ -331,7 +346,10 @@ def main(argv=None):
         raise SystemExit("FAIL %s: %s. The thumbnail is unchanged" % (info["id"], e))
 
     share = changed_share(image, background)
-    gate = verdict(share)
+    # A raster can have the colors of the basemap, so its own valid pixels count.
+    gate = verdict(share if job.coverage is None else job.coverage)
+    if gate == "PASS" and share < SPARSE:
+        job.add_note("the raster has the colors of the background, so it hardly shows; try another basemap")
     out = a.out or info["thumbnail"]
     fmt = FORMATS.get(os.path.splitext(out)[1].lower())
     if fmt is None:
@@ -345,6 +363,8 @@ def main(argv=None):
         "credit": job.base["credit"] if job.base else "",
         "note": job.note, "out": out,
     }
+    if job.coverage is not None:
+        result["coverage"] = round(job.coverage, 4)
     if gate == "FAIL":
         result["note"] = "no data shows in this frame; the thumbnail is unchanged"
         print(json.dumps(result))

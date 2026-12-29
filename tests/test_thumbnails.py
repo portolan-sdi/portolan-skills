@@ -550,6 +550,60 @@ def test_data_option_shows_the_whole_file(tmp_path, capsys):
     assert holds([float(v) for v in json.loads(capsys.readouterr().out)["bbox"].split(",")], (0, -8, 10, 2))
 
 
+@pytest.mark.parametrize("known", ["covering", "metadata", "nothing"])
+@pytest.mark.parametrize("args", [[], ["--exclude", "79,39,82,42"]])
+def test_a_far_feature_outside_the_sample_stays_in_the_extent(tmp_path, monkeypatch, capsys, known, args):
+    import pyarrow.parquet as pq
+    from shapely.geometry import box
+    c = collection(tmp_path / "c", {"data": {"href": "./x.parquet", "type": PARQUET, "roles": ["data"]}}, bbox=(0, 0, 1, 1))
+    near = [box(x / 10, 0, x / 10 + .1, 1) for x in range(30)]
+    p = tmp_path / "part.parquet"
+    # Rows 10 to 19 are the row group that a sample of every second group leaves out.
+    gpd.GeoDataFrame(geometry=near[:15] + [box(80, 40, 81, 41)] + near[16:], crs="OGC:CRS84").to_parquet(
+        p, write_covering_bbox=known == "covering", row_group_size=10)
+    if known != "metadata":
+        t = pq.read_table(p)
+        geo = json.loads(t.schema.metadata[b"geo"])
+        del geo["columns"]["geometry"]["bbox"]
+        pq.write_table(t.replace_schema_metadata({b"geo": json.dumps(geo)}), p, row_group_size=10)
+    monkeypatch.setattr(frame, "MAX_ROWS", 15)
+    assert frame.parquet_boxes(str(p))[2].max() < 4
+    assert render.main([str(c), "--basemap", "none", "--size", "300", "--full", "--data", str(p), *args]) == 0
+    out = json.loads(capsys.readouterr().out)
+    f = [float(v) for v in out["bbox"].split(",")]
+    assert holds(f, (0, 0, 81, 41)) == (known != "nothing")
+    assert ("from a sample" in out["note"]) == (known == "nothing")
+
+
+def test_an_extent_in_another_projection_and_over_the_antimeridian(tmp_path, monkeypatch):
+    from shapely.geometry import box
+    g = gpd.GeoSeries([box(177, -2, 178, 2), box(178, 0, 179, 1), box(-178, -2, -177, 2)], crs="EPSG:4326").to_crs(3832)
+    p = tmp_path / "a.parquet"
+    gpd.GeoDataFrame(geometry=g).to_parquet(p, write_covering_bbox=True, row_group_size=1)
+    monkeypatch.setattr(frame, "MAX_ROWS", 2)
+    bbox, whole = frame.parquet_extent(str(p), frame.parquet_boxes(str(p)))
+    assert whole and [v % 360 for v in (bbox[0], bbox[2])] == pytest.approx([177, 183], abs=1e-6)
+    assert bbox[2] - bbox[0] == pytest.approx(6)
+
+
+def test_a_raster_in_the_colors_of_the_basemap_passes(tmp_path, capsys):
+    """The gate of a COG is the share of its valid pixels. No pixel changes here."""
+    c = collection(tmp_path / "c", {"data": {"href": "./a.tif", "type": COG, "roles": ["data"]}})
+    tif(c / "a.tif", np.full((3, 40, 60), 255, "uint8"))
+    assert render.main([str(c), "--basemap", "none", "--size", "300"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["gate"], out["changed"]) == ("PASS", 0) and out["coverage"] > 0.8
+    assert "colors of the background" in out["note"]
+
+
+def test_a_raster_with_no_valid_pixels_fails(tmp_path, capsys):
+    c = collection(tmp_path / "c", {"data": {"href": "./a.tif", "type": COG, "roles": ["data"]}})
+    tif(c / "a.tif", np.zeros((1, 40, 60), "uint8"), nodata=0)
+    assert render.main([str(c), "--basemap", "none", "--size", "300", "--full"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert (out["gate"], out["coverage"]) == ("FAIL", 0) and not (c / "t.png").exists()
+
+
 def test_a_local_source_needs_no_server(tmp_path, monkeypatch, capsys):
     c = raster_collection(tmp_path)
     monkeypatch.setattr(buildstyle, "load_basemap", lambda *a: {**BASE, "name": "b"})

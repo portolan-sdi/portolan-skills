@@ -43,7 +43,7 @@ uv run "$SKILL/scripts/render.py" parcels/
 
 The script reads the thumbnail path, the default style, and the data from `collection.json`. It tries the full extent, then the extent without the outliers, then the densest places, and stops when data covers 5% of the image. It leaves out a frame that is almost all data, because that is the inside of one feature. It writes the image to the path of the thumbnail asset. When a render fails, the old thumbnail stays.
 
-`gate` is the first of two gates. It compares the image with the same basemap without data, at the final size:
+`gate` is the first of two gates. It compares the image with the same basemap without data, at the final size. For a COG, it counts the valid pixels of the raster instead (`coverage`), because a raster can have the colors of the basemap:
 
 | Gate | Meaning | What to do |
 |---|---|---|

@@ -219,6 +219,49 @@ def parquet_boxes(path):
     return b[:, np.isfinite(b).all(0)]
 
 
+def known_boxes(pf):
+    """Boxes that hold every feature of a Parquet file, read from its footer. None when it has none.
+
+    One box for each row group, from the statistics of the bbox covering
+    column, or one for the file, from its GeoParquet metadata.
+    """
+    _, col, crs = geo_metadata(pf)
+    names = [".".join(v) for v in ((col.get("covering") or {}).get("bbox") or {}).values()]
+    keys = list((col.get("covering") or {}).get("bbox") or {})
+    out = []
+    for i in range(pf.metadata.num_row_groups):
+        rg = pf.metadata.row_group(i)
+        found = {}
+        for j in range(rg.num_columns):
+            c = rg.column(j)
+            if c.path_in_schema in names and c.statistics is not None and c.statistics.has_min_max:
+                key = keys[names.index(c.path_in_schema)]
+                found[key] = c.statistics.min if key.endswith("min") else c.statistics.max
+        out.append([found.get(k, math.nan) for k in ("xmin", "ymin", "xmax", "ymax")])
+    b = np.array(out, float).reshape(-1, 4).T
+    if not b.shape[1] or not np.isfinite(b).all():
+        box = col.get("bbox")
+        if not box:
+            return None
+        w, s, e, n = box if len(box) == 4 else (box[0], box[1], box[3], box[4])
+        b = np.array([[w], [s], [e + 360 if e < w else e], [n]], float)
+    return to_degrees(crs, *b)
+
+
+def parquet_extent(path, boxes):
+    """(bbox, whether it holds every feature). `boxes` is what parquet_boxes returned."""
+    import pyarrow.parquet as pq
+
+    files = [pq.ParquetFile(f) for f in parquet_files(path)]
+    whole = True
+    if sum(f.metadata.num_rows for f in files) > MAX_ROWS:
+        known = [known_boxes(f) for f in files if f.metadata.num_rows]
+        whole = all(b is not None for b in known)
+        boxes = np.concatenate([boxes, *(b for b in known if b is not None)], axis=1)
+    b = unwrap(boxes)
+    return [float(v) for v in (*b[:2].min(1), *b[2:].max(1))], whole
+
+
 def cog_boxes(path):
     """The bounds of each valid pixel of a small overview, in degrees."""
     import rasterio
