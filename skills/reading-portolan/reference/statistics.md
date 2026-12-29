@@ -49,7 +49,7 @@ A missing margin does not mean a margin of zero. The publisher may have controll
 
 ## Filter on reliability
 
-A coefficient of variation is the error divided by the estimate. It does not exist for an estimate of zero, so a filter on it drops every measured zero:
+A coefficient of variation is the standard error divided by the estimate. It does not exist for an estimate of zero, so a filter on it drops every measured zero:
 
 ```sql
 SELECT count(pct_commute_transit) AS estimates,

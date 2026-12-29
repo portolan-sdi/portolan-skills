@@ -16,7 +16,10 @@ This skill tracks the PyPI release named in `pins.toml`. Run `portolan <command>
 ```bash
 uv tool install portolan-cli
 portolan --version
+uv run "$SKILL/scripts/preflight.py"
 ```
+
+The last command compares every tool that the skills use with the version that they describe. It changes nothing. `SKILL` is the directory of this skill.
 
 ## Files the CLI writes
 

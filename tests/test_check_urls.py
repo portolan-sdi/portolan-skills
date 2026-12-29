@@ -68,6 +68,8 @@ def site():
                 {"rel": "self", "href": files["base"] + "/cat/catalog.json"},
                 {"rel": "child", "href": "./roads/collection.json"},
                 {"rel": "via", "href": "https://publisher.example/page"},
+                {"rel": "agents", "href": "AGENTS.md"},
+                {"rel": "describedby", "href": "README.md"},
             ],
         },
     )
@@ -92,6 +94,7 @@ def site():
         "/cat/roads/a/a.json",
         {"id": "a", "type": "Feature", "assets": {"img": {"href": "a.tif"}}, "links": []},
     )
+    files["/cat/AGENTS.md"] = files["/cat/README.md"] = b"# Roads"
     for path in ("/cat/data/roads.parquet", "/cat/roads/roads.pmtiles", "/cat/roads/a/a.tif"):
         files[path] = b"PAR1data"
     yield files
@@ -116,13 +119,28 @@ def test_inventory_holds_every_published_address(site, inventory):
     assert found["data"] == sorted(
         [base + "data/roads.parquet", base + "roads/a/a.tif", base + "roads/roads.pmtiles"]
     )
+    assert found["pages"] == [base + "AGENTS.md", base + "README.md"]
     assert found["globs"] == [GLOB]
 
 
-def test_inventory_counts_files_on_other_hosts_and_leaves_them_out(site, tool, tmp_path, capsys):
+def test_inventory_names_the_other_hosts(site, tool, tmp_path, capsys):
     tool.main(["inventory", site["base"] + "/cat/catalog.json", str(tmp_path / "urls.json")])
-    assert "1 files on other hosts" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "publisher.example (2)" in out and "--host" in out
     assert "publisher.example" not in (tmp_path / "urls.json").read_text()
+
+
+def test_files_on_a_second_host_of_the_catalog(site, tool, tmp_path):
+    # The same server under another name, as with data.source.coop and the bucket.
+    second = site["base"].replace("127.0.0.1", "localhost")
+    node = json.loads(site["/cat/roads/collection.json"])
+    node["assets"]["data"]["href"] = second + "/cat/data/roads.parquet"
+    site["/cat/roads/collection.json"] = json.dumps(node).encode()
+    path = tmp_path / "urls.json"
+    root = site["base"] + "/cat/catalog.json"
+    host = second.removeprefix("http://")
+    assert tool.main(["inventory", root, str(path), "--host", host]) == 0
+    assert second + "/cat/data/roads.parquet" in json.loads(path.read_text())["data"]
 
 
 def test_unchanged_catalog_passes_and_names_the_globs(site, tool, inventory, capsys):
@@ -182,16 +200,66 @@ def test_redirect_is_reported(site, tool, inventory, capsys):
     assert "redirect" in capsys.readouterr().out
 
 
-def test_inventory_lists_a_link_that_is_broken_already(site, tool, tmp_path, capsys):
-    site["/cat/roads/a/a.json"] = (404, {})
+def make(site, tool, tmp_path):
     path = tmp_path / "urls.json"
     assert tool.main(["inventory", site["base"] + "/cat/catalog.json", str(path)]) == 0
-    found = json.loads(path.read_text())
-    broken = site["base"] + "/cat/roads/a/a.json"
-    assert found["broken"] == [broken]
-    assert broken not in found["metadata"]
-    assert f"{broken}: answers 404" in capsys.readouterr().out
-    assert tool.main(["check", str(path)]) == 0
+    return path
+
+
+@pytest.mark.parametrize(
+    "path", ["/cat/roads/a/a.json", "/cat/roads/a/a.tif", "/cat/AGENTS.md", "/cat/roads/roads.pmtiles"]
+)
+def test_an_address_that_was_broken_before_is_not_damage(site, tool, tmp_path, capsys, path):
+    site[path] = (404, {})
+    saved = make(site, tool, tmp_path)
+    assert f"{site['base']}{path}: answers 404" in capsys.readouterr().out
+    assert tool.main(["check", str(saved)]) == 0
+    assert "1 address had the same problem before" in capsys.readouterr().out
+
+
+def test_a_file_that_never_had_range_requests_is_not_damage(site, tool, tmp_path):
+    site["whole"].add("/cat/data/roads.parquet")
+    saved = make(site, tool, tmp_path)
+    assert tool.main(["check", str(saved)]) == 0
+    site["/cat/data/roads.parquet"] = (404, {})
+    assert tool.main(["check", str(saved)]) == 1
+
+
+def test_a_broken_address_that_works_now_is_fine(site, tool, tmp_path):
+    site["/cat/roads/a/a.tif"] = (404, {})
+    saved = make(site, tool, tmp_path)
+    site["/cat/roads/a/a.tif"] = b"PAR1data"
+    assert tool.main(["check", str(saved)]) == 0
+
+
+def test_metadata_that_is_not_json_is_listed(site, tool, tmp_path, capsys):
+    site["/cat/roads/a/a.json"] = b"<html></html>"
+    make(site, tool, tmp_path)
+    assert "a.json: is not JSON" in capsys.readouterr().out
+
+
+def test_missing_page_fails(site, tool, inventory, capsys):
+    site["/cat/README.md"] = (404, {})
+    assert tool.main(["check", str(inventory)]) == 1
+    assert "/cat/README.md: answers 404" in capsys.readouterr().out
+
+
+def test_address_with_a_space_and_an_accent(site, tool, tmp_path, capsys):
+    node = json.loads(site["/cat/roads/a/a.json"])
+    node["assets"] = {"one": {"href": "caf\u00e9 a.tif"}, "two": {"href": "caf%C3%A9%20b.tif"}}
+    site["/cat/roads/a/a.json"] = json.dumps(node).encode()
+    site["/cat/roads/a/caf%C3%A9%20a.tif"] = site["/cat/roads/a/caf%C3%A9%20b.tif"] = b"PAR1data"
+    saved = make(site, tool, tmp_path)
+    assert "answers" not in capsys.readouterr().out
+    assert tool.main(["check", str(saved)]) == 0
+
+
+def test_malformed_address_is_listed(site, tool, tmp_path, capsys):
+    node = json.loads(site["/cat/roads/a/a.json"])
+    node["assets"] = {"one": {"href": "http://[broken/a.tif"}, "two": {"title": "no address"}}
+    site["/cat/roads/a/a.json"] = json.dumps(node).encode()
+    make(site, tool, tmp_path)
+    assert "http://[broken/a.tif" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("status", [404, 503])

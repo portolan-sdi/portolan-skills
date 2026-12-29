@@ -38,6 +38,8 @@ Without this table, nobody can tell a repair from damage.
 
 ## Before You Touch Anything
 
+To see which tools are missing, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill portolan-migrate`. `SKILL` is the directory of this skill.
+
 ### Back up before you change anything
 
 ```bash
@@ -73,13 +75,17 @@ Stop and ask when you cannot tell which copy is the right one.
 
 ### Record the published addresses
 
-Run this before you change anything, because you cannot collect the old addresses afterwards. The script follows the links from the root and writes down every address and every id. `$SKILL` is the directory of this skill:
+Run this before you change anything, because you cannot collect the old addresses afterwards. The script follows the links from the root and writes down the address of every metadata file with its id, every data file, and every other linked file such as `AGENTS.md`:
 
 ```bash
 uv run "$SKILL/reference/tools/check_urls.py" inventory "$CATALOG_URL" old-urls.json
 ```
 
-It also lists the links that are broken already, so that you do not take them for damage later. [Keep data URLs working](#keep-data-urls-working) uses this file.
+It tests each address once and lists the problems that exist already, so that you do not take them for damage later.
+
+The script leaves out other hosts and prints their names. Some of them can hold files of this catalog. For example, a catalog that you read from its bucket can link to `data.source.coop`. Delete the output, and run the script again with `--host data.source.coop`.
+
+ [Keep data URLs working](#keep-data-urls-working) uses this file.
 
 ## Audit
 
@@ -224,7 +230,7 @@ After you publish, test every old address:
 uv run "$SKILL/reference/tools/check_urls.py" check old-urls.json
 ```
 
-The script reports each address that is gone, that redirects, that has another id, or that no longer supports reading a part of the file. After an approved restructuring, the old metadata addresses are in that list. Every data file must pass. It prints each partition pattern for you, because only a query can test one.
+The script reports each address that is gone, that redirects, that has another id, or that no longer supports reading a part of the file. After an approved restructuring, the old metadata addresses are in that list. Every data file must pass, except those that had the same problem before. The script prints each partition pattern for you, because only a query can test one.
 
 ## Publication
 

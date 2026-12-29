@@ -13,6 +13,8 @@ The [Portolan spec](https://github.com/portolan-sdi/portolan-spec) is ground tru
 
 ## Prerequisites
 
+To see which tools are missing, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill sourcecoop`. `SKILL` is the directory of this skill.
+
 Source Cooperative serves its object storage through a data proxy at `data.source.coop`. The [`source-coop` CLI](https://github.com/source-cooperative/source-coop-cli) authenticates you against the proxy and issues temporary S3 credentials. Check for it first:
 
 ```bash
@@ -55,7 +57,7 @@ Other S3 tools, such as the aws CLI, use a different form for the same place: `s
 
 The same two values work for every storage region. Source Cooperative stores repositories in more than one region, such as `us-west-2`, `ca-central-1`, and an Azure region in West Europe. The proxy finds the region of the product. The remote contains no region.
 
-Do not push to a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`. Readers do use the regional bucket, for [partitioned data](#addresses-for-readers).
+Do not push to a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`. Readers do use the regional bucket, for [partitioned data](#addresses).
 
 Ask the user for one more decision when they publish several small datasets: one product for each dataset, or one product for all of them. A dataset with its own title, licence, and citation gets its own product, because the product page shows one README. In a product with a single collection, put the data files next to `collection.json`, without more folders. Add folders when the product holds several collections or many partitions.
 
@@ -246,13 +248,14 @@ A script that runs after an upload and reads the same file needs this too. Other
 
 Then open the catalog in the browser and confirm that the default style shows data: `https://browser.portolan-sdi.org/#/external/data.source.coop/{org}/{product}/catalog.json`.
 
-## Addresses for readers
+## Addresses
 
 | Use | Address |
 |---|---|
 | A page for people | `https://source.coop/{org}/{product}` |
 | One file, for a program | `https://data.source.coop/{org}/{product}/<path>` |
-| A set of partition files | `s3://<region>.opendata.source.coop/{org}/{product}/<path>/*.parquet` |
+| A set of partition files, for `partition:glob` | `s3://<region>.opendata.source.coop/{org}/{product}/<path>/*.parquet` |
+| `portolan push`, never for readers | `s3://{product}/` with the endpoint `https://data.source.coop/{org}`, as in [The remote](#the-remote) |
 
 Use the first form in descriptions, READMEs, `metadata.yaml` links, issues, and pull requests. Use the second for the `href` of STAC assets, for `curl`, and for DuckDB queries on one file.
 
@@ -268,15 +271,7 @@ aws s3 ls s3://us-west-2.opendata.source.coop/{org}/{product}/ --no-sign-request
 
 A product on an Azure connection has no such S3 bucket. Test a listing before you publish a pattern for it.
 
-The bucket name contains dots, and the usual S3 address then fails the TLS check. Tell readers to use path addressing. Put this in the collection's `AGENTS.md`, with the real region, and run it before you publish:
-
-```sql
-INSTALL httpfs; LOAD httpfs;
-CREATE SECRET (TYPE s3, PROVIDER config, REGION 'us-west-2', URL_STYLE 'path');
-SELECT count(*) FROM read_parquet('s3://us-west-2.opendata.source.coop/{org}/{product}/<path>/*.parquet');
-```
-
-Say in the same place that one file needs no setup at all.
+The bucket name contains dots, and the usual S3 address then fails the TLS check. So readers need a setup for path addressing. [Read a public S3 glob](../reading-portolan/SKILL.md#read-a-public-s3-glob) has the DuckDB query. Copy it into the collection's `AGENTS.md` with the real region and the real glob, and run it before you publish. Say in the same place that one file needs no setup at all.
 
 ### Links in a README
 

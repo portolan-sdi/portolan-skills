@@ -13,7 +13,7 @@ The [Portolan specification](https://github.com/portolan-sdi/portolan-spec) is g
 
 ## Step 1: Detect the environment
 
-Check what is installed before you suggest a tool.
+Check what is installed before you suggest a tool. `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill reading-portolan` compares the command-line tools with the versions that this skill describes. `SKILL` is the directory of this skill.
 
 ```bash
 duckdb --version
@@ -248,7 +248,7 @@ Collections in one catalog share a base URL, so a join across them is one query.
 
 A join that runs without an error can still match nothing, or match one row several times. Count the matched rows on both sides before you use the result. [reference/joins.md](reference/joins.md) has the query and explains how to read it.
 
-Large spatial joins are slow. Filter each side with a WHERE clause or a bbox pass first. Materialize a filtered subset with `CREATE TABLE subset AS SELECT ...`, then join the subset.
+Large spatial joins are slow. Filter each side with a WHERE clause or a bbox pass first, as in [this example](reference/spatial-queries.md#join-on-location-inside-a-window). Materialize a filtered subset with `CREATE TABLE subset AS SELECT ...`, then join the subset.
 
 ### Use survey estimates and compare editions
 
@@ -310,12 +310,14 @@ FROM read_parquet(
 GROUP BY country ORDER BY row_count DESC;
 ```
 
-Take the region from the bucket name or from `AGENTS.md`, and use it in both places in the secret. Three errors point at this setup:
+Take the region from the bucket name or from `AGENTS.md`, and use it in both places in the secret. These errors point at this setup:
 
 | What you see | Cause | Fix |
 |---|---|---|
 | A certificate or TLS error | The bucket name has dots in it, and the default address puts the name in the host | `URL_STYLE 'path'` and an `ENDPOINT` |
 | The query hangs, or an error names `169.254.169.254` | A tool looks for AWS credentials that do not exist | In DuckDB, `PROVIDER config` with an empty key and secret |
+| 403 from S3, although the data is public | The tool sent old credentials, or credentials for another account | In DuckDB, the empty key and secret above. With the aws CLI, `--no-sign-request` |
+| 403 from an `https` address in a Python script, but not in a browser | Some servers refuse the default `User-Agent` of `urllib` | Send your own `User-Agent` header |
 | 404 on a path with `*` in it | The glob starts with `https` | Use the published `s3://` glob |
 
 ### Read a public Google Cloud Storage glob

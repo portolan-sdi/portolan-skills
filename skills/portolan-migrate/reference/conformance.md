@@ -1,6 +1,6 @@
 # Check partitions before you publish
 
-A published catalog names its partitions with a bucket address such as `s3://` (PORTO-FMT-064). Before the upload there is nothing at that address, so the validator cannot read the partitions. It can read them from your disk when the pattern is a relative path.
+A published catalog names its partitions with a bucket address such as `s3://` (PORTO-FMT-064). Before the upload there is nothing at that address, so the validator cannot read the partitions. It can read them from your disk when the pattern is a relative path. Do not use a `file://` pattern for this. rashid then leaves the partitions unread, and the report has no error about the data.
 
 [`tools/validate_with_data.py`](tools/validate_with_data.py) makes a temporary copy of the catalog with relative paths, links the partition files into it, and runs rashid with all the data checks. The checksums still match, because the links lead to the same files. Two results need an explanation:
 

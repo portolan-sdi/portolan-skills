@@ -12,7 +12,7 @@ def check_same_grid(urls):
     with rasterio.open(urls[0]) as first:
         for url in urls[1:]:
             with rasterio.open(url) as other:
-                for name in ("crs", "transform", "shape", "dtypes", "units", "nodata"):
+                for name in ("crs", "transform", "shape", "dtypes", "units", "nodata", "scales", "offsets"):
                     a, b = getattr(first, name), getattr(other, name)
                     if a != b and not (a != a and b != b):
                         print(f"{name}: {a} in {urls[0]}, {b} in {url}")
@@ -20,7 +20,9 @@ def check_same_grid(urls):
 check_same_grid(["https://.../2020.tif", "https://.../2025.tif"])
 ```
 
-No output means that you can compare the arrays directly. When the CRS, the transform, or the shape differs, resample one file to the grid of the other with `rasterio.vrt.WarpedVRT`. Use `nearest` for classes, and `average` or `bilinear` for measurements.
+No output means that you can compare the arrays pixel by pixel. When the CRS, the transform, or the shape differs, resample one file to the grid of the other with `rasterio.vrt.WarpedVRT`. Use `nearest` for classes, and `average` or `bilinear` for measurements.
+
+`read()` returns the stored numbers and does not apply the scale or the offset. When a band has a scale other than 1 or an offset other than 0, the value is `stored * scale + offset`. Take both from `src.scales` and `src.offsets`, and mask the nodata pixels first. Two files with different scales give a wrong difference unless you do this for each of them.
 
 Two files on the same grid can still describe different things. Also compare these points in the metadata and in `AGENTS.md`:
 

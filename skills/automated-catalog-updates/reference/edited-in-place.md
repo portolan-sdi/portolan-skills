@@ -7,9 +7,9 @@ The publisher changes rows in a live service, such as an ArcGIS layer or a GeoNo
 The script walks every collection in a source list (`tools/sources.json` in both reference catalogs):
 
 1. **Probe** the source. One request reads the time of the last edit, and one reads the row count. See [source-signals.md](source-signals.md).
-2. **Decide** whether the collection is due. See [Due collections](#due-collections). Most runs extract nothing.
+2. **Decide** whether the collection is due. See [Due collections](#due-collections). Most runs extract nothing. Publish the new `updated` value for every collection that the probe reached, also when it is not due. [Dates in the metadata](../SKILL.md#dates-in-the-metadata) gives the rule.
 3. **Extract** the due collection to a scratch directory. Repair invalid geometries and sort the rows on a Hilbert curve. Read the row count before and after the extract. When the two differ, the publisher edited during the extract. Discard it, and let the next run retry.
-4. **Compare** an order-independent hash of every row with the current version. Equal rows mean the source touched nothing that matters. Publish the new `updated` value and no new version. See [Skip versions that change nothing](#skip-versions-that-change-nothing).
+4. **Compare** an order-independent hash of every row with the current version. Equal rows mean the source touched nothing that matters. Publish no new version, only the new `updated` value from step 2. See [Skip versions that change nothing](#skip-versions-that-change-nothing).
 5. **Check the styles** against the new rows. A styled column that is gone, a category that held rows and now holds none, or a new value with no category holds the collection back. The `portolan-styles` skill explains [why every legend entry must match the data](../../portolan-styles/SKILL.md#the-legend-rule).
 6. **Archive** the outgoing current file. Download it from the bucket, check it against the `file:checksum` in `collection.json`, and stage it as an earlier version. See [Versions](#versions).
 7. **Record** the new version in `collection.json`, write the new GeoParquet and PMTiles, and render a new thumbnail. pergamino-ide-catalog renders with chiitiler, the renderer that the `portolan-thumbnails` skill documents. A render that fails the blank check keeps the previous image.

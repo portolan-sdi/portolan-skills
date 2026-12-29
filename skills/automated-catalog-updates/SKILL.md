@@ -11,6 +11,8 @@ description: Set up automated updates for a Portolan catalog that mirrors a sour
 
 A mirror matches its source on the day of the extract, and the source changes after that. This skill sets up a scheduled job that notices the change. For most sources, the job also extracts and publishes the changed collections, and no agent or person takes part.
 
+To see which tools are missing, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill automated-catalog-updates`. `SKILL` is the directory of this skill.
+
 Build the catalog first. The `portolan-bootstrap` skill builds it, and the `git-backed-catalog` skill puts its metadata in a repository with CI. The scheduled job runs in that repository and commits each new version to git.
 
 ## Find the kind of source

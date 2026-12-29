@@ -24,8 +24,8 @@ SELECT
 Read the result like this:
 
 - `a_matched` and `b_matched` say how many rows have a partner. The rest get lost in an inner join. Report them.
-- `a_rows_per_key` and `b_rows_per_key` say how many rows share one key at most. When a side has 1, each of its keys is unique. When both sides have more than 1, the join makes extra rows.
-- `joined_rows` is the size of the result. When it is larger than `a_matched`, some rows of `a` appear more than once, and a `count(*)` or a `sum()` over the result counts them again.
+- `a_rows_per_key` and `b_rows_per_key` say how many rows share one key at most. When a side has 1, each of its keys is unique. When both sides have more than 1, the join can make extra rows. It does so when a key repeats on both sides, and then every pair of those rows is in the result.
+- `joined_rows` is the size of the result. When it is larger than `a_matched`, some rows of `a` appear more than once. When it is larger than `b_matched`, some rows of `b` do. A `count(*)` or a `sum()` over the result then counts those rows again.
 
 ## Three real results
 
