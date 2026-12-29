@@ -1,9 +1,11 @@
 # Changelog
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The plugin has no version number. Each commit on `main` is an update, and
+Claude Code shows the commit as the version. The numbered sections below
+describe the releases that had a version number.
 
-## 0.6.0 - Unreleased
+## Unreleased
 
 ### Added
 
@@ -45,7 +47,9 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `reading-portolan` starts cross-catalog inventories from versioned registry exports and scopes catalog traversal to the question.
-- Plugin and marketplace manifests declare 0.6.0 so clients can detect the updated skills.
+- The plugin and marketplace manifests no longer declare a version. Claude Code
+  then treats each commit as an update, so a fix reaches installed copies without
+  a release (#102).
 - `sourcecoop` signs in with `source-coop auth login`, looks up the product
   and the user's role with `product view` and `member list`, and matches the
   0.4 error messages.
