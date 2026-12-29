@@ -58,8 +58,12 @@ source = "release:portolan-sdi/portolan-spec"
 sha = "0ab3c99"
 source = "watch:portolan-sdi/portolan-catalog-template"
 watch = [
+  ".github/workflows/ci.yml",
+  ".gitignore",
+  "SETUP.md",
   "catalog/catalog.json",
   "catalog.publish.yaml",
+  "docs/conformance.md",
   "tests/run_all.py",
   "tests/test_conformance.py",
   "tests/test_links.py",
