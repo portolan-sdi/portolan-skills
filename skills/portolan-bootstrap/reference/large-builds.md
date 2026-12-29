@@ -76,8 +76,8 @@ Python checks the CRC of each member that it extracts, and raises an error when 
 An agent can lose a job that runs in the foreground when its turn ends. In one migration, an extraction stopped at 84 of 187 layers and still reported exit code 0. Start a long run on its own, and wait for a line that the script writes only at the end:
 
 ```bash
-nohup ./run-extract.sh > extract.log 2>&1 < /dev/null &
-until grep -q 'DONE exit=' extract.log; do sleep 20; done
+nohup ./run-extract.sh < /dev/null > extract.log 2>&1 &
+while ! grep -q '^DONE' extract.log; do sleep 30; done
 ```
 
 `run-extract.sh` ends with `echo "DONE exit=$?"` directly after the last command.
