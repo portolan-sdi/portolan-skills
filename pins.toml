@@ -3,7 +3,11 @@
 # When you move a pin, read each line that the fill changes, because it may
 # describe behavior that changed too.
 #
-# source: where the latest version comes from.
+# source: where the latest version comes from. `watch:` follows the main branch
+#         of a repository that has no releases.
+# watch: the files that the skills describe. The drift check reports a new
+#        commit only when it changes one of them. When a skill starts to
+#        describe another file, add it here.
 # hold: why the pin stays behind the latest version. The drift check then
 #       reports the lag without a finding.
 
@@ -51,13 +55,43 @@ tag = "v0.3.0"
 source = "release:portolan-sdi/portolan-spec"
 
 [portolan-catalog-template]
-sha = "27e792e"
-source = "head:portolan-sdi/portolan-catalog-template"
+sha = "0ab3c99"
+source = "watch:portolan-sdi/portolan-catalog-template"
+watch = [
+  "catalog/catalog.json",
+  "catalog.publish.yaml",
+  "tests/run_all.py",
+  "tests/test_conformance.py",
+  "tests/test_links.py",
+  "tests/test_setup.py",
+  "tools/publish.py",
+  "tools/upload_data.py",
+]
 
 [portolan-registry]
 sha = "c3bdcbd"
-source = "head:portolan-sdi/portolan-registry"
+source = "watch:portolan-sdi/portolan-registry"
+watch = [
+  "README.md",
+  "schema/README.md",
+  "scripts/notify_feedback.py",
+  ".github/ISSUE_TEMPLATE/catalog-feedback.yml",
+  ".github/ISSUE_TEMPLATE/catalog-removal.yml",
+]
 
 [portolan-browser]
 sha = "8b05bc9"
-source = "head:portolan-sdi/portolan-browser"
+source = "watch:portolan-sdi/portolan-browser"
+watch = [
+  "basemaps.config.js",
+  "config.js",
+  "playwright.config.js",
+  "public/runtime-config.js",
+  "src/StacBrowser.vue",
+  "src/components/maps/MapMixin.js",
+  "src/merged-config.js",
+  "src/store/index.js",
+  "src/theme",
+  "src/utils/portolanStyles.js",
+  "widgets.config.js",
+]
