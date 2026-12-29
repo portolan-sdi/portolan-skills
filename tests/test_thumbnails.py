@@ -773,7 +773,9 @@ def test_geostationary_overview_selection_handles_outside_domain():
         with mem.open(driver="GTiff", width=100, height=100, count=1, dtype="uint8", crs=crs,
                       transform=rasterio.transform.from_bounds(-5000000, -5000000, 5000000, 5000000, 100, 100)) as src:
             src.build_overviews([2, 4], rasterio.enums.Resampling.nearest)
-            assert render_local.overview_index(src, box, 80, 60) in (None, 0, 1)
+            assert render_local.overview_index(src, box, 80, 60) is None
+            partial = [float(v) for v in (frame.mx(-180), frame.my(-40), frame.mx(180), frame.my(40))]
+            assert render_local.overview_index(src, partial, 80, 20) == 0
 
 
 def test_utm_overview_preview_tolerance_only_for_whole_raster():
