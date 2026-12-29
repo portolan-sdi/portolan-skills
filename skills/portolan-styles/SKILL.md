@@ -72,7 +72,7 @@ MapLibre draws a feature in **black** when a `step` or `interpolate` expression 
 ]
 ```
 
-The legend does not show the gray class. When more than a few percent of the features have no value, say what gray means in the description. A `match` needs no second layer, because its fallback color takes the empty features.
+The legend shows the classes of the `step`, and not the gray class. When more than a few percent of the features have no value, say what gray means in the description. A `match` needs no second layer, because its fallback color takes the empty features.
 
 ### Match the type of the column
 
@@ -123,9 +123,9 @@ A `line` layer draws no points, and a `fill` layer draws no lines. A collection 
 
 ## The legend rule
 
-portolan-browser makes the legend from the style. In the version that `pins.toml` names, only two paint properties give one: `fill-color` of a `fill` layer, and `circle-color` of a `circle` layer. The value must be a `match` or a `step` with a plain color in each branch. `interpolate`, `case`, and a constant color give none. `line` and `symbol` layers give none. The browser tries the layers of the current zoom first, so the legend can change when the reader zooms. [Styles and legends](../customize-portolan-browser/reference/catalog-ui-contract.md#styles-and-legends) has the details.
+portolan-browser makes the legend from the style. In the version that `pins.toml` names, a `match` or a `step` gives a legend with one entry for each class. It must be the `fill-color` of a `fill` layer, the `circle-color` of a `circle` layer, or the `line-color` of a `line` layer, with a plain color in each branch. `interpolate` and `case` give no legend, and `symbol` layers give none. The browser tries the layers of the current zoom first, so the legend can change when the reader zooms. [Styles and legends](../customize-portolan-browser/reference/catalog-ui-contract.md#styles-and-legends) has the details.
 
-This layer gives a legend:
+This layer gives a legend with two entries:
 
 ```json
 {
@@ -136,8 +136,9 @@ This layer gives a legend:
 }
 ```
 
-- **Points** get their legend from `circle-color`.
-- **Lines** get no legend. Say what the colors mean in the description of the style. Or add points that belong to the lines, such as endpoints or landing points, as a second source, and color their circles.
+- **Do not put the classes in the outline of a colored fill.** When a `fill` or `circle` layer with a color draws the same source layer, the browser takes the line for an outline and ignores its colors. Put the `match` on the fill, or remove the color of the fill.
+- **Do not give each class its own layer.** The legend then shows only the first color. Use one layer with a `match`.
+- **Give every style a `name`.** When no layer has a `match` or a `step`, the first layer with one plain color gives a legend of one entry. The name of the style is its label. Without a name, the reader sees a layer id.
 - **Every branch must exist in the data.** A legend with ten categories over a map in one color is the most common defect in a new catalog. This command counts the rows of every branch and class, and exits with 1 when a label matches none. It also lists the common values that have no branch:
 
 ```bash
@@ -168,6 +169,8 @@ A polygon gets one label in each tile that it touches. For a layer of large poly
 ## Rasters
 
 portolan-browser draws a COG from the STAC metadata, and does not read a MapLibre style for it. Do not write a style with a `cog://` source, and do not make PMTiles from a DEM. rashid asks for neither.
+
+There is one exception. For some catalogs, the Portolan tile service renders the raster, and the browser then shows the colors of the service. The map requests `/raster/` URLs in that case. Set the metadata anyway, because every other reader uses it.
 
 | Raster | What sets the colors |
 |---|---|

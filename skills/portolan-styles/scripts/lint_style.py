@@ -305,17 +305,32 @@ def is_hosted(font):
     return font_digest(font) not in {font_digest("No Such Family " + cut) for cut in ("Regular", "Medium", "Italic")}
 
 
-def has_legend(style):
-    """The rule in portolan-browser's extractLegend, for a style's first legend."""
+def legend(style):
+    """The kind of the first legend, as in portolan-browser's extractLegend.
+
+    "classes" for a match or step, "one color" for one plain color, else None.
+    """
+    def color(layer):
+        return layer.get("paint", {}).get(layer["type"] + "-color") if layer["type"] in ("fill", "circle", "line") else None
+
+    def features(layer):
+        return layer.get("source"), layer.get("source-layer")
+
+    # A line over the features of a colored fill or circle is their outline.
+    areas = {features(l) for l in style["layers"] if l["type"] in ("fill", "circle") and color(l) is not None}
+    colors = []
     for layer in style["layers"]:
-        if layer["type"] in ("fill", "circle"):
-            e = layer.get("paint", {}).get(layer["type"] + "-color")
-            while isinstance(e, list) and e[:2] == ["step", ["zoom"]]:
-                e = e[2]
-            if isinstance(e, list) and e and e[0] in ("match", "step"):
-                if all(isinstance(c, str) for c in (e[3:-1:2] if e[0] == "match" else e[2::2])):
-                    return True
-    return False
+        e = color(layer)
+        if e is None or layer["type"] == "line" and features(layer) in areas:
+            continue
+        while isinstance(e, list) and e[:2] == ["step", ["zoom"]]:
+            e = e[2]
+        colors.append(e)
+    for e in colors:
+        if isinstance(e, list) and e and e[0] in ("match", "step"):
+            if all(isinstance(c, str) for c in (e[3:-1:2] if e[0] == "match" else e[2::2])):
+                return "classes"
+    return "one color" if any(isinstance(e, str) for e in colors) else None
 
 
 def lint(style, style_path, linked=None, fix=False, offline=True):
@@ -344,8 +359,13 @@ def lint(style, style_path, linked=None, fix=False, offline=True):
         check_expressions(layer, fields, r)
         check_paint(layer, layers, r)
     check_labels(style, r, offline)
-    if not has_legend(style):
+    kind = legend(style)
+    if kind is None:
         r.add("NOTE", "style", "the browser shows no legend for it")
+    elif kind == "one color":
+        name = (style.get("name") or "").strip()
+        r.add("NOTE", "style", "the legend is one color, %s" % (
+            "labeled %r" % name if name else "labeled with a layer id, because the style has no name"))
     return r
 
 

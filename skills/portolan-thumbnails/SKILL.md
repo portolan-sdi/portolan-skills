@@ -7,7 +7,7 @@ description: Generate framed, checked thumbnails for Portolan collections from P
 
 # Framed thumbnails
 
-`portolan add` draws a basic thumbnail for every collection. Use this skill for a collection whose thumbnail people will look at. It makes an image that looks like the map in portolan-browser, in the shape of the browser's card.
+`portolan add` draws a basic thumbnail for every collection. Use this skill for a collection whose thumbnail people will look at. It draws the default style of the collection, in the shape of the card in portolan-browser.
 
 Most bad thumbnails have a bad frame: tall data in a wide card, points so far away that they are one blob, or data as a speck in an empty ocean. `render.py` searches for a good frame and measures the result. You look at the image and decide.
 
@@ -123,7 +123,7 @@ Then publish as the `AGENTS.md` of the catalog says. A catalog in Git often uses
 
 The default basemap is `portolan-positron` from the [Portolan tile service](https://tiles.portolan-sdi.org/basemaps/). It needs no key, it is light gray, and its place names tell a reader where the map is. Its labels are drawn above the data, so a solid fill does not hide them.
 
-Give another style of the service by its name, such as `--basemap portolan-dark` for light-colored data. [llms.txt](https://tiles.portolan-sdi.org/llms.txt) lists the styles. Avoid a basemap with green parks and blue water under a layer that uses those colors.
+Give another style of the service by its name, such as `--basemap portolan-dark` for light-colored data. portolan-browser opens its maps on `portolan-paper`, so use that when the thumbnail must look the same as the map. [llms.txt](https://tiles.portolan-sdi.org/llms.txt) lists the styles. Avoid a basemap with green parks and blue water under a layer that uses those colors.
 
 - **The service does not answer.** The script draws the data on white and says so in `note`. Render again later if you want a basemap.
 - **`--basemap none`** gives the white background on purpose.

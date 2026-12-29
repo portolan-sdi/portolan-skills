@@ -127,7 +127,7 @@ def test_no_data_gets_its_own_gray_layer(archive):
     run(archive, s, fix=True)
     gray, ramp = s["layers"]
     assert gray["paint"]["fill-color"] == "#cccccc" and gray["filter"] == ["==", ["get", "v"], None]
-    assert ramp["filter"] == ["!=", ["get", "v"], None] and ls.has_legend(s)
+    assert ramp["filter"] == ["!=", ["get", "v"], None] and ls.legend(s) == "classes"
 
 
 # The circle rule and these cases came with PR 142.
@@ -167,15 +167,31 @@ def test_unhosted_font(archive, monkeypatch):
     assert ls.lint(style(GOOD, label, glyphs=ls.SERVICE_GLYPHS), path, str(archive), offline=False).rows == []
 
 
-@pytest.mark.parametrize("layer,want", [
-    ({"type": "circle", "paint": {"circle-color": ["step", ["get", "v"], "#111", 5, "#222"]}}, True),
-    ({"type": "fill", "paint": {"fill-color": ["step", ["zoom"], ["step", ["get", "v"], "#111", 5, "#222"], 8, "#333"]}}, True),
-    ({"type": "line", "paint": {"line-color": ["match", ["get", "kind"], "a", "#111", "#ccc"]}}, False),
-    ({"type": "fill", "paint": {"fill-color": ["interpolate", ["linear"], ["get", "v"], 0, "#111", 5, "#222"]}}, False),
-    ({"type": "fill", "paint": {"fill-color": ["case", ["has", "v"], "#111", "#222"]}}, False),
+RAMP = ["match", ["get", "kind"], "a", "#111", "#ccc"]
+
+
+@pytest.mark.parametrize("layers,want", [
+    ([{"type": "circle", "paint": {"circle-color": ["step", ["get", "v"], "#111", 5, "#222"]}}], "classes"),
+    ([{"type": "fill", "paint": {"fill-color": ["step", ["zoom"], ["step", ["get", "v"], "#111", 5, "#222"], 8, "#333"]}}], "classes"),
+    ([{"type": "line", "paint": {"line-color": RAMP}}], "classes"),
+    # A colored fill makes the line its outline. A fill with an opacity only does not.
+    ([{"type": "fill", "paint": {"fill-color": "#111"}}, {"type": "line", "paint": {"line-color": RAMP}}], "one color"),
+    ([{"type": "fill", "paint": {"fill-opacity": 0.1}}, {"type": "line", "paint": {"line-color": RAMP}}], "classes"),
+    ([{"type": "fill", "source": "b", "paint": {"fill-color": "#111"}}, {"type": "line", "paint": {"line-color": RAMP}}], "classes"),
+    ([{"type": "fill", "paint": {"fill-color": "#111"}}, {"type": "circle", "paint": {"circle-color": RAMP}}], "classes"),
+    ([{"type": "fill", "paint": {"fill-color": ["interpolate", ["linear"], ["get", "v"], 0, "#111", 5, "#222"]}},
+      {"type": "line", "paint": {"line-color": "#111"}}], None),
+    ([{"type": "fill", "paint": {"fill-color": ["case", ["has", "v"], "#111", "#222"]}}], None),
+    ([{"type": "symbol", "paint": {"text-color": "#111"}}], None),
 ])
-def test_legend_rule(layer, want):
-    assert ls.has_legend({"layers": [layer]}) is want
+def test_legend_rule(layers, want):
+    assert ls.legend({"layers": layers}) == want
+
+
+def test_a_one_color_legend_needs_a_name(archive):
+    plain = {"type": "fill", "paint": {"fill-color": "#111111"}}
+    assert "layer id" in found(run(archive, style(plain)), "NOTE")[0]
+    assert "'Parks'" in found(run(archive, style(plain, name="Parks")), "NOTE")[0]
 
 
 def test_command_line_fixes_and_exit_code(archive, monkeypatch, capsys):
