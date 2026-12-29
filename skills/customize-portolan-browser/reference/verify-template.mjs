@@ -158,11 +158,12 @@ const footer = await page.evaluate(() =>
   [...document.querySelectorAll('.more-menu .about a')].map(a => ({ text: a.textContent.trim(), href: a.href }))
 );
 const labels = footer.map(l => l.text).join(' | ') || 'no links in the More menu';
-// TODO: replace each host with this fork's own. The stock About section already
-// links to two GitHub repositories, so match your own repository's full URL.
-check('About links to the publisher', footer.some(l => l.href.includes('example.org')), labels);
-check('About links to the catalog', footer.some(l => l.href.includes('source.coop')), labels);
-check('About links to the source code', footer.some(l => l.href.includes('github.com/TODO')), labels);
+// TODO: replace each address with this fork's own. The stock About section already
+// links to two GitHub repositories, so give your own repository's full URL.
+const linksTo = start => footer.some(l => l.href.startsWith(start));
+check('About links to the publisher', linksTo('https://example.org/'), labels);
+check('About links to the catalog', linksTo('https://source.coop/'), labels);
+check('About links to the source code', linksTo('https://github.com/TODO/'), labels);
 
 // ---------- 5. Mobile layout ----------
 await page.setViewportSize(MOBILE);

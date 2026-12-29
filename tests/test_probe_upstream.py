@@ -31,8 +31,10 @@ class Upstream(http.server.BaseHTTPRequestHandler):
             return
         self.send_header("Access-Control-Allow-Origin", "*")
         if self.command == "OPTIONS":
-            asked = "Range" if self.kind == "preflight-headers" else self.headers.get("Access-Control-Request-Headers", "")
-            self.send_header("Access-Control-Allow-Headers", asked)
+            allowed = "Range"
+            if self.kind != "preflight-headers":
+                allowed += ", If-Match, If-Modified-Since, If-None-Match, If-Unmodified-Since"
+            self.send_header("Access-Control-Allow-Headers", allowed)
         elif self.kind != "noexpose":
             self.send_header("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, ETag")
 
