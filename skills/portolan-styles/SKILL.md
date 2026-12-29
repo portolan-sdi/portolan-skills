@@ -123,7 +123,7 @@ A `line` layer draws no points, and a `fill` layer draws no lines. A collection 
 
 ## The legend rule
 
-portolan-browser makes the legend from the style. In the version that `pins.toml` names, a `match` or a `step` gives a legend with one entry for each class. It must be the `fill-color` of a `fill` layer, the `circle-color` of a `circle` layer, or the `line-color` of a `line` layer, with a plain color in each branch. `interpolate` and `case` give no legend, and `symbol` layers give none. The browser tries the layers of the current zoom first, so the legend can change when the reader zooms. [Styles and legends](../customize-portolan-browser/reference/catalog-ui-contract.md#styles-and-legends) has the details.
+portolan-browser makes the legend from the style. In the version that `pins.toml` names, a `match` or a `step` gives a legend with one entry for each class. It must set `fill-color`, `circle-color`, or `line-color`, with a plain color in each branch. `interpolate` and `case` give no legend, and `symbol` layers give none. The browser tries the layers of the current zoom first, so the legend can change when the reader zooms. [Styles and legends](../customize-portolan-browser/reference/catalog-ui-contract.md#styles-and-legends) has the details.
 
 This layer gives a legend with two entries:
 
