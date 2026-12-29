@@ -38,6 +38,7 @@ def fill():
         ("rashid `>=0.5.2,<0.6.0` on PATH", "rashid `>=0.6.1,<0.7.0` on PATH"),
         ("rashid: MIN_VERSION = (0, 5, 2)`, `MAX_VERSION = (0, 6, 0)", "rashid: MIN_VERSION = (0, 6, 1)`, `MAX_VERSION = (0, 7, 0)"),
         ("rashid v0.5.2 checks it", "rashid v0.6.1 checks it"),
+        ('    "rashid": "0.5.2",', '    "rashid": "0.6.1",'),
         ("source-coop 0.4.1", "source-coop 0.5.0"),
         ('# dependencies = ["duckdb==1.5.5"]', '# dependencies = ["duckdb==2.0.0"]'),
         ("npx chiitiler@2.1.1", "npx chiitiler@2.2.0"),

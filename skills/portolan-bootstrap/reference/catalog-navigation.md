@@ -15,13 +15,13 @@ Keep the public catalog base URL, source repository, issue tracker, hosting page
 
 On Source Cooperative, use `https://source.coop/<account>/<repo>` for the hosting page and `data.source.coop` for JSON files. Reserve `via` links for the original data source.
 
-Unless the publisher provides another browser, use the [canonical Portolan browser URL](https://github.com/portolan-sdi/portolan-ops/blob/main/copy/urls.md). To open a published JSON file, use this route:
+Unless the publisher provides another browser, use the Portolan browser. To open a published JSON file, use this route:
 
 ```text
 https://browser.portolan-sdi.org/#/external/<host>/<path-to-json>
 ```
 
-Remove `https://` from the JSON URL and preserve any escaping in its path. Do not encode the entire URL as one path segment. The pinned browser's [route configuration](https://github.com/portolan-sdi/portolan-browser/blob/8b05bc9/config.js) and [URL conversion code](https://github.com/portolan-sdi/portolan-browser/blob/8b05bc9/src/store/index.js) define this format. If the publisher uses a custom browser, ask for its URL template with a placeholder for the full JSON URL.
+Remove `https://` from the JSON URL and preserve any escaping in its path. Do not encode the entire URL as one path segment. The pinned browser's [route configuration](https://github.com/portolan-sdi/portolan-browser/blob/03b6b88/config.js) and [URL conversion code](https://github.com/portolan-sdi/portolan-browser/blob/03b6b88/src/store/index.js) define this format. If the publisher uses a custom browser, ask for its URL template with a placeholder for the full JSON URL.
 
 When you generate `links`, update the entries your generator owns without adding duplicates or removing existing links. Preserve structural links, other HTML alternates, translated catalogs, and existing `about` links. Each browser link must open that specific catalog or collection. If a target is missing, report it rather than inventing a URL.
 

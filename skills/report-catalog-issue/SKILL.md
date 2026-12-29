@@ -18,9 +18,11 @@ This skill files that report as a catalog feedback issue on [portolan-registry](
 
 Use it for problems with the data a catalog serves. A problem with the registry itself, its crawl, or its export is an ordinary bug report on the same repo.
 
+To check that you have the tools, run `uv run skills/portolan-cli/scripts/preflight.py --skill report-catalog-issue` from the plugin directory.
+
 ## Step 1: Resolve the catalog against the registry
 
-Only a registered catalog can be reported. The registry export lists every one. Each child link includes the registry id.
+Only a registered catalog can be reported. The registry export lists every one. Each child link includes the registry id. The registry updates the export once a day, so a catalog that was merged today can be missing.
 
 ```bash
 # Accepts either the registry id or the catalog.json URL
@@ -33,7 +35,13 @@ needle = os.environ['NEEDLE'].rstrip('/')
 links = [l for l in json.load(sys.stdin)['links'] if l.get('rel') == 'child']
 for l in links:
     if needle in (l.get('portolan_registry:id'), l.get('href', '').rstrip('/')):
-        print(l['portolan_registry:id'])
+        info = lambda key: l.get('portolan_registry:' + key)
+        if info('status') == 'removed':
+            print('REMOVED from the registry:', info('failure_reason'), file=sys.stderr)
+            raise SystemExit(2)
+        if info('deprecated') or info('status') == 'deprecated':
+            print('DEPRECATED. Superseded by:', info('superseded_by'), file=sys.stderr)
+        print(info('id'))
         break
 else:
     print('NOT REGISTERED. Ids:', ', '.join(l['portolan_registry:id'] for l in links), file=sys.stderr)
@@ -42,6 +50,10 @@ else:
 ```
 
 If the script exits 1, stop. The catalog is not in the registry, so there is nobody to notify. Offer the `register-catalog` skill instead.
+
+If it exits 2, stop too. The registry removed the catalog, for the reason that the script prints. Tell the user that reason.
+
+If it prints `DEPRECATED`, the publisher has replaced the catalog or no longer supports it. Check first whether the newer catalog has the same problem, and report it there.
 
 ## Step 2: Run the check that shows the problem
 
@@ -106,7 +118,7 @@ $ curl -fsSL https://data.source.coop/nlebovits/pergamino-ide/catalog.json | jq 
 curl 8.5.0
 ````
 
-Kind is one of: Data quality, Schema, Accessibility, Documentation, Other. A missing or wrong metadata field is Schema. A wrong README or description is Documentation. Data quality is for the values in the data files. Accessibility is for an asset that does not open or a host that fails range requests.
+Kind is one of: Data quality, Schema, Accessibility, Documentation, Other. A missing or wrong metadata field is Schema. A wrong README or description is Documentation. Data quality is for the values in the data files. It includes a unit in the data that differs from the unit in the documents, and an API that accepts `sortby` but does not sort. Accessibility is for an asset that does not open or a host that fails range requests.
 
 Report one problem per issue. File a second issue for a second problem. Fill the **How you hit it** block with the command you ran and its output. Do not describe the output in prose.
 

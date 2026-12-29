@@ -54,7 +54,7 @@ This example uses [Claude Code](https://code.claude.com/docs/en/setup) and [uv](
 
 5. After publication, open the catalog in the [Portolan browser](https://browser.portolan-sdi.org/) and check its maps, thumbnails, and download links. Ask your agent to use `catalog-grader` for a quality review, then `register-catalog` if you want to submit it to the registry.
 
-See the [CLI documentation](https://cli.portolan-sdi.org/) for conversion and publishing commands. The [thumbnail skill requirements](skills/portolan-thumbnails/SKILL.md#requirements) include Node.js 24.22.1 or later, npm, and an agent that can view images. The [Source Cooperative skill](skills/sourcecoop/SKILL.md#prerequisites) covers its CLI, access, and authentication setup.
+See the [CLI documentation](https://cli.portolan-sdi.org/) for conversion and publishing commands. The [thumbnail skill requirements](skills/portolan-thumbnails/SKILL.md#requirements) include uv, an agent that can view images, and Node.js 24.22.1 or later for PMTiles. The [Source Cooperative skill](skills/sourcecoop/SKILL.md#prerequisites) covers its CLI, access, and authentication setup.
 
 ## Installation
 
@@ -114,19 +114,20 @@ If your agent supports Agent Skills, install the skill directories in its docume
 
 | Skill | What it does |
 |---|---|
-| [`automated-catalog-updates`](skills/automated-catalog-updates/SKILL.md) | Set up automated updates for a Portolan catalog that mirrors a source that changes regularly. |
-| [`catalog-grader`](skills/catalog-grader/SKILL.md) | Grade a published Portolan catalog from A+ to F and explain each finding with evidence. |
+| [`automated-catalog-updates`](skills/automated-catalog-updates/SKILL.md) | Set up automated updates for a Portolan catalog that mirrors a source that changes. |
+| [`catalog-grader`](skills/catalog-grader/SKILL.md) | Grade a Portolan catalog from A+ to F and explain each finding with evidence. |
 | [`customize-portolan-browser`](skills/customize-portolan-browser/SKILL.md) | Adapt a portolan-browser checkout into a publisher-branded interface for one existing Portolan catalog. |
-| [`enrich-metadata`](skills/enrich-metadata/SKILL.md) | Fill a collection's metadata.yaml from the open data portal record that lists the same data, when the data came from a source with no metadata of its own, such as a Carto table, a file download, an HDX file, or a Socrata dataset. |
+| [`enrich-metadata`](skills/enrich-metadata/SKILL.md) | Write a collection's .portolan/metadata.yaml from evidence. |
 | [`git-backed-catalog`](skills/git-backed-catalog/SKILL.md) | Create, maintain, or contribute to a Portolan catalog whose metadata is stored in a git repository, with CI that validates each change. |
 | [`portolan-bootstrap`](skills/portolan-bootstrap/SKILL.md) | Build a complete, well-documented Portolan catalog from a data source. |
 | [`portolan-cli`](skills/portolan-cli/SKILL.md) | Use when publishing, managing, or converting cloud-native geospatial data catalogs with the Portolan CLI. |
 | [`portolan-migrate`](skills/portolan-migrate/SKILL.md) | Bring an existing non-compliant catalog or published dataset into Portolan compliance without rebuilding it. |
-| [`portolan-thumbnails`](skills/portolan-thumbnails/SKILL.md) | Generate framed, checked thumbnails from Portolan collections using chiitiler (MapLibre GL Native). |
+| [`portolan-styles`](skills/portolan-styles/SKILL.md) | Design and check the map styles of a Portolan collection. |
+| [`portolan-thumbnails`](skills/portolan-thumbnails/SKILL.md) | Generate framed, checked thumbnails for Portolan collections from PMTiles, COG, or GeoParquet. |
 | [`reading-portolan`](skills/reading-portolan/SKILL.md) | Use when exploring, querying, analyzing, or visualizing data from a Portolan catalog (STAC-based cloud-native geospatial data). |
-| [`register-catalog`](skills/register-catalog/SKILL.md) | Submit a Portolan catalog to the registry by following the registry README. |
+| [`register-catalog`](skills/register-catalog/SKILL.md) | Submit a Portolan catalog to the registry, or ask to remove or deprecate one that is listed there, by following the registry README. |
 | [`report-catalog-issue`](skills/report-catalog-issue/SKILL.md) | Report a problem with a catalog registered in the Portolan registry by opening a catalog feedback issue against it. |
-| [`sourcecoop`](skills/sourcecoop/SKILL.md) | Upload geospatial data to Source Cooperative with proper metadata and READMEs using Portolan CLI. |
+| [`sourcecoop`](skills/sourcecoop/SKILL.md) | Publish a Portolan catalog on Source Cooperative. |
 <!-- END GENERATED: skills -->
 
 ## Evaluations
