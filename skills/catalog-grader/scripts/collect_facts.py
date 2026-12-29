@@ -716,17 +716,25 @@ class CatalogCopy:
         for folder in self.folders:
             os.makedirs(os.path.join(self.target, folder), exist_ok=True)
         room = min(COPY_LIMIT, shutil.disk_usage(self.work).free // 2)
-        for name, state in sorted(self.originals.items(), key=lambda f: f[1] or (0,)):
-            if clone(os.path.join(self.source, name), os.path.join(self.target, name)):
-                self.cloned.add(name)
-                self.copies[name] = file_state(os.path.join(self.target, name), copy=True)
-                continue
-            if state is None:
-                raise CatalogCopyError(f"cannot read {name} for the local catalog copy")
-            room -= state[0]
-            if room < 0:
+        ordinary = []
+        required = 0
+        try:
+            for name, state in self.originals.items():
+                if state is None:
+                    raise CatalogCopyError(f"cannot read {name} for the local catalog copy")
+                if clone(os.path.join(self.source, name), os.path.join(self.target, name)):
+                    self.cloned.add(name)
+                    self.copies[name] = file_state(os.path.join(self.target, name), copy=True)
+                else:
+                    ordinary.append(name)
+                    required += state[0]
+            if required > room:
                 raise CatalogCopyError("the local catalog exceeds the copy limit or available disk space")
-            self.place(name)
+            for name in ordinary:
+                self.place(name)
+        except (CatalogCopyError, OSError):
+            shutil.rmtree(self.target, ignore_errors=True)
+            raise
 
     def find(self, folder: str, skip: set[str], parents: set[str]) -> None:
         self.folders.append(os.path.relpath(folder, self.source))

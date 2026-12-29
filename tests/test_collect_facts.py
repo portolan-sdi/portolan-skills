@@ -1055,3 +1055,22 @@ def test_the_report_schema():
     no_coverage = {k: v for k, v in report().items() if k != "coverage"}
     for bad in (old, wrong_limit, no_coverage, {**report(), "ceiling": {}}):
         assert list(check.iter_errors(bad))
+
+
+def test_original_change_and_restore_failure_are_reported(facts_mod, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "cat"
+    root.mkdir()
+    (root / "example.txt").write_text("original")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(facts_mod, "clone", lambda source, target: False)
+    copied = facts_mod.CatalogCopy(str(root), work, set())
+    monkeypatch.setattr(facts_mod, "CATALOG_COPY", copied)
+    monkeypatch.setattr(facts_mod, "CATALOG_COPY_ERROR", None)
+    monkeypatch.setattr(facts_mod, "PLACE", "collection/README.md:2")
+    (root / "example.txt").unlink()
+    (Path(copied.target) / "example.txt").unlink()
+    facts_mod.restore_copy()
+    assert copied.changed == [{"file": "example.txt", "after": "collection/README.md:2"}]
+    assert "example.txt changed" in capsys.readouterr().err
+    assert "cannot restore the catalog copy" in facts_mod.CATALOG_COPY_ERROR
