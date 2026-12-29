@@ -20,6 +20,7 @@ portolan --version
 
 ## Files the CLI writes
 
+<!-- keep-version: 0.9.0, v0.2.0 - what older releases wrote -->
 `portolan init` writes a root `catalog.json`, `AGENTS.md`, `README.md`, `versions.json`, and `.portolan/config.yaml` plus `.portolan/metadata.yaml`. The root declares the v0.3.0 schema URI in `stac_extensions`, the newest profile its rashid dependency bundles. portolan-cli 0.9.0 and earlier wrote v0.2.0. The URI is the only signal of the spec version (PORTO-CORE-006). Its links are `root`, `agents`, and `describedby`. It writes no `self` link. Add an absolute `self` link at publish time (PORTO-CORE-081).
 
 `portolan add <dir>` turns a directory into a collection. For one GeoParquet file, with `--pmtiles`, it writes:
@@ -75,7 +76,7 @@ Facts that trip agents:
 - `push --workers` is the parallelism across collections. `--concurrency` is the upload parallelism within one, default 8. Neither has a cap.
 - The root group takes `--format json`. Most subcommands take `--json`. `partition` accepts no JSON flag.
 - `check` uses its own rashid dependency (`>=0.5.2,<0.6.0` in portolan-cli 0.10.0). That is the same series as standalone rashid 0.5.2, and both check against Portolan v0.3.0. Use standalone `rashid check` for a published URL. Where the two disagree, the spec decides, and the disagreement is a bug to report.
-- `add` fails on a CRS that it cannot read or transform to WGS84. portolan-cli 0.9.0 published the untransformed bbox instead. Fix or assign the source CRS, then add again.
+- `add` fails on a CRS that it cannot read or transform to WGS84. portolan-cli 0.9.0 published the untransformed bbox instead. Fix or assign the source CRS, then add again. <!-- keep-version: 0.9.0 - an older release behaved differently -->
 
 ## Workflows
 
