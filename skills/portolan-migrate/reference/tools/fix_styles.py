@@ -17,6 +17,11 @@ Three problems in the styles as generated:
 3. The SLD translator emits duplicate `match` keys, so later branches are dead.
    Seen upstream in the idecor-arg catalog too.
 
+4. A `circle` layer shares a source with a `fill` or `line` layer and has no
+   geometry-type filter. MapLibre draws a circle at every vertex of a polygon
+   or line, so each shape shows a ring of dots. The script adds a filter that
+   keeps the circle layer to point features.
+
 Writes the PMTiles path as `pmtiles://../<file>.pmtiles`, matching the spec
 reference catalog.
 """
@@ -60,8 +65,40 @@ def dedupe_match(expr):
     return head + out + [fallback], dropped
 
 
+POINTS_ONLY = ["match", ["geometry-type"], ["Point", "MultiPoint"], True, False]
+
+
+def has_geometry_type_test(flt):
+    """True when a filter, or a direct child of its `all`, tests the geometry type."""
+    subs = flt[1:] if isinstance(flt, list) and flt and flt[0] == "all" else [flt]
+    return any(isinstance(s, list) and len(s) > 1 and
+               (s[1] == ["geometry-type"] or s[1] == "$type") for s in subs)
+
+
+def filter_vertex_circles(layers):
+    """Keep circle layers on a polygon or line source to point features."""
+    shaped = {(l.get("source"), l.get("source-layer"))
+              for l in layers if l.get("type") in ("fill", "line")}
+    count = 0
+    for lyr in layers:
+        if lyr.get("type") != "circle" or \
+                (lyr.get("source"), lyr.get("source-layer")) not in shaped:
+            continue
+        flt = lyr.get("filter")
+        if has_geometry_type_test(flt):
+            continue
+        if flt is None:
+            lyr["filter"] = POINTS_ONLY
+        elif isinstance(flt, list) and flt and flt[0] == "all":
+            lyr["filter"] = ["all", POINTS_ONLY] + flt[1:]
+        else:
+            lyr["filter"] = ["all", POINTS_ONLY, flt]
+        count += 1
+    return count
+
+
 def main():
-    fixed = sourced = deduped = 0
+    fixed = sourced = deduped = circled = 0
     flat, driven = [], []
     for group in sorted(os.listdir(ROOT)):
         gdir = os.path.join(ROOT, group)
@@ -101,6 +138,8 @@ def main():
                             (len(tf) < 2 or not tf[1]):
                         layout.pop("text-field", None)
 
+            circled += filter_vertex_circles(style.get("layers", []))
+
             (driven if has_expr else flat).append(f"{group}/{leaf}")
             json.dump(style, open(spath, "w", encoding="utf-8"),
                       ensure_ascii=False, indent=2)
@@ -109,6 +148,7 @@ def main():
     print(f"styles rewritten      : {fixed}")
     print(f"  given a tile source : {sourced}")
     print(f"  duplicate match keys dropped: {deduped}")
+    print(f"  vertex circle layers filtered: {circled}")
     print(f"  data-driven         : {len(driven)}")
     print(f"  flat (single colour): {len(flat)}")
     report = os.path.join(os.path.dirname(ROOT), FLAT_STYLE_REPORT)

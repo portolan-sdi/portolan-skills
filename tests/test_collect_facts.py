@@ -154,6 +154,28 @@ def test_style_match_labels_include_list_labels(facts_mod):
     assert got["layer_types"] == ["fill"]
 
 
+def test_unfiltered_vertex_circles(facts_mod):
+    fill = {"id": "fill", "type": "fill", "source": "data", "source-layer": "eez"}
+    dots = {"id": "dots", "type": "circle", "source": "data", "source-layer": "eez"}
+    points_only = ["match", ["geometry-type"], ["Point", "MultiPoint"], True, False]
+    other = {"id": "other", "type": "circle", "source": "data", "source-layer": "ports"}
+
+    flagged = facts_mod.style_facts({"layers": [fill, dots, other]})
+    assert flagged["unfiltered_vertex_circles"] == ["dots"]
+
+    filtered = facts_mod.style_facts({"layers": [fill, {**dots, "filter": points_only}]})
+    assert filtered["unfiltered_vertex_circles"] == []
+
+    combined = {**dots, "filter": ["all", points_only, ["==", ["get", "kind"], "a"]]}
+    assert facts_mod.style_facts({"layers": [fill, combined]})["unfiltered_vertex_circles"] == []
+
+    legacy = {**dots, "filter": ["==", "$type", "Point"]}
+    assert facts_mod.style_facts({"layers": [fill, legacy]})["unfiltered_vertex_circles"] == []
+
+    attribute_only = {**dots, "filter": ["==", ["get", "kind"], "a"]}
+    assert facts_mod.style_facts({"layers": [fill, attribute_only]})["unfiltered_vertex_circles"] == ["dots"]
+
+
 def test_full_extent_zoom(facts_mod):
     assert facts_mod.full_extent_zoom([-180, -85, 180, 85]) == 0
     assert 10 <= facts_mod.full_extent_zoom([-71.2, 42.2, -70.9, 42.4]) <= 12
