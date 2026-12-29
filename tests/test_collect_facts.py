@@ -1074,3 +1074,20 @@ def test_original_change_and_restore_failure_are_reported(facts_mod, tmp_path, m
     assert copied.changed == [{"file": "example.txt", "after": "collection/README.md:2"}]
     assert "example.txt changed" in capsys.readouterr().err
     assert "cannot restore the catalog copy" in facts_mod.CATALOG_COPY_ERROR
+
+
+def test_oversized_copy_fails_before_copying_bytes(facts_mod, tmp_path, monkeypatch):
+    root = tmp_path / "cat"
+    root.mkdir()
+    (root / "small").write_bytes(b"abc")
+    (root / "large").write_bytes(b"abcdefgh")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(facts_mod, "clone", lambda source, target: False)
+    monkeypatch.setattr(facts_mod, "COPY_LIMIT", 5)
+    calls = []
+    monkeypatch.setattr(facts_mod.shutil, "copyfile", lambda *args: calls.append(args))
+    with pytest.raises(facts_mod.CatalogCopyError, match="copy limit"):
+        facts_mod.CatalogCopy(str(root), work, set())
+    assert calls == []
+    assert list(work.iterdir()) == []
