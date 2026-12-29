@@ -251,7 +251,10 @@ def record(path: Path, downloads: Path | None) -> int:
 
 def listing_match(url: str, page: str, pattern: str) -> bool:
     """Match an absolute URL or the relative forms a page can use for it."""
-    target, origin = urlsplit(url), urlsplit(page)
+    try:
+        target, origin = urlsplit(url), urlsplit(page)
+    except ValueError:
+        return False
     candidates = [url]
     if (target.scheme, target.netloc) == (origin.scheme, origin.netloc):
         query = "?" + target.query if target.query else ""

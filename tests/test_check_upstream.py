@@ -524,3 +524,12 @@ def test_listing_directory_does_not_make_unrelated_link_match(manifest, site, to
     _, body, _ = site["/list"]
     put(site, "/roads_data/", body + b'<a href="rivers.zip">unrelated</a>')
     assert tool.main(["check", str(manifest)]) == tool.SAME
+
+
+def test_malformed_manifest_url_with_listing_is_reported(manifest, site, tool, capsys):
+    listing(site, manifest, "abcd")
+    doc = json.loads(manifest.read_text())
+    doc["files"].append({"url": "http://[broken/a.zip"})
+    manifest.write_text(json.dumps(doc))
+    assert tool.main(["check", str(manifest)]) == tool.FAILED
+    assert "http://[broken/a.zip" in capsys.readouterr().out
