@@ -45,6 +45,7 @@ TOOLS = {
     "tippecanoe": ("see https://github.com/felt/tippecanoe#installation", "tippecanoe", False),
     "duckdb": ("see https://duckdb.org/install/", "duckdb", False),
     "node": ("see https://nodejs.org/en/download", "node", True),
+    "aws": ("see https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html", None, False),
     "gdalinfo": ("see https://gdal.org/en/stable/download.html", None, False),
     "npm": ("comes with Node.js", None, False),
     "uv": ("see https://docs.astral.sh/uv/", None, False),
@@ -62,13 +63,13 @@ SKILLS = {
     "git-backed-catalog": ["portolan", "rashid", "gpio", "git", "gh", "curl", "jq"],
     "portolan-bootstrap": ["portolan", "rashid", "gpio", "tylertoo", "tippecanoe", "duckdb", "gdalinfo", "uv", "git", "gh", "curl", "jq"],
     "portolan-cli": ["portolan", "rashid", "uv"],
-    "portolan-migrate": ["portolan", "rashid", "duckdb", "uv"],
+    "portolan-migrate": ["portolan", "rashid", "tippecanoe", "duckdb", "uv"],
     "portolan-styles": ["portolan", "tylertoo", "tippecanoe", "uv"],
     "portolan-thumbnails": ["portolan", "uv", "node", "npm", "curl"],
     "reading-portolan": ["duckdb", "curl", "jq"],
     "register-catalog": ["rashid", "git", "gh"],
     "report-catalog-issue": ["uv", "gh", "curl", "jq"],
-    "sourcecoop": ["portolan", "rashid", "source-coop"],
+    "sourcecoop": ["portolan", "rashid", "source-coop", "aws", "gh", "curl"],
 }
 
 
