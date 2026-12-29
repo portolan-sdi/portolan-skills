@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Find the style defects that rashid does not report, and fix some of them.
+
+    python3 lint_style.py PATH [PATH ...] [--fix] [--offline]
+
+PATH is a collection, or a directory of them. The script reads every asset with
+the `style` role and compares it with the tiles it draws. ERROR means that the
+map is wrong or does not load. WARN means look at it. NOTE is information. The
+exit code is 1 when an ERROR is left.
+
+--fix writes the repairs that have one right answer. Run `portolan check --fix`
+after it, because a changed file needs a new size and checksum.
+"""
+import argparse, copy, gzip, hashlib, json, os, struct, sys, urllib.parse, urllib.request
+
+SERVICE_GLYPHS = "https://tiles.portolan-sdi.org/basemaps/fonts/{fontstack}/{range}.pbf"
+POINTS_ONLY = ["match", ["geometry-type"], ["Point", "MultiPoint"], True, False]
+WHITE = {"#fff", "#ffffff", "white", "rgb(255,255,255)", "rgb(255, 255, 255)"}
+NO_DATA = "#cccccc"
+
+
+# --- the archive ------------------------------------------------------------
+
+def read_archive(path):
+    """Zoom range and vector layers of a local PMTiles file."""
+    with open(path, "rb") as f:
+        h = f.read(127)
+        if h[:7] != b"PMTiles" or len(h) < 127:
+            raise ValueError("not a PMTiles version 3 archive")
+        start, length = struct.unpack("<QQ", h[24:40])
+        f.seek(start)
+        raw = f.read(length)
+    if h[97] == 2:
+        raw = gzip.decompress(raw)
+    try:
+        meta = json.loads(raw or b"{}")
+    except ValueError:  # another compression
+        meta = {}
+    return {"min": h[100], "max": h[101],
+            "layers": {l["id"]: l for l in meta.get("vector_layers", [])}}
+
+
+# --- expressions ------------------------------------------------------------
+
+def walk(e):
+    """Every list and object inside a JSON value."""
+    if isinstance(e, (list, dict)):
+        yield e
+        for x in e.values() if isinstance(e, dict) else e:
+            yield from walk(x)
+
+
+def is_get(e):
+    return isinstance(e, list) and len(e) == 2 and e[0] == "get" and isinstance(e[1], str)
+
+
+def ramps(e):
+    """`step` and `interpolate` parts that read a column with no fallback for a missing value."""
+    for x in walk(e):
+        if isinstance(x, list) and x:
+            if x[0] == "step" and is_get(x[1]):
+                yield x[1][1], x
+            elif x[0].startswith("interpolate") if isinstance(x[0], str) else False:
+                if is_get(x[2]):
+                    yield x[2][1], x
+
+
+def stops(e):
+    return e[3::2]
+
+
+def guards(flt, column):
+    """True when a filter, or one part of its `all`, drops features with no value."""
+    parts = flt[1:] if isinstance(flt, list) and flt and flt[0] == "all" else [flt]
+    return any(p in (["has", column], ["!=", ["get", column], None]) for p in parts)
+
+
+def has_geometry_test(flt):
+    parts = flt[1:] if isinstance(flt, list) and flt and flt[0] == "all" else [flt]
+    return any(isinstance(p, list) and len(p) > 1 and p[1] in (["geometry-type"], "$type") for p in parts)
+
+
+def with_filter(layer, test):
+    flt = layer.get("filter")
+    if flt is None:
+        layer["filter"] = test
+    elif flt[0] == "all":
+        layer["filter"] = ["all", test, *flt[1:]]
+    else:
+        layer["filter"] = ["all", test, flt]
+
+
+def labels(match):
+    for x in match[2:-1:2]:
+        yield from x if isinstance(x, list) else [x]
+
+
+def as_text(v):
+    if isinstance(v, bool):
+        return str(v).lower()
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def drop_duplicates(match):
+    """Remove labels that an earlier branch already has. Returns how many."""
+    seen, out, dropped = set(), [], 0
+    for label, value in zip(match[2:-1:2], match[3:-1:2]):
+        many = label if isinstance(label, list) else [label]
+        keep = []
+        for x in many:
+            if (type(x) is str, x) in seen:
+                dropped += 1
+            else:
+                seen.add((type(x) is str, x))
+                keep.append(x)
+        if keep:
+            out += [keep if isinstance(label, list) else keep[0], value]
+    match[2:-1] = out
+    return dropped
+
+
+# --- the checks -------------------------------------------------------------
+
+class Report:
+    def __init__(self, fix):
+        self.fix, self.rows, self.fixed = fix, [], 0
+
+    def add(self, level, where, text):
+        self.rows.append((level, where, text))
+
+    def repair(self, level, where, text, action):
+        """Do the repair when --fix is on. Otherwise report the defect."""
+        if self.fix:
+            action()
+            self.fixed += 1
+            self.add("FIXED", where, text)
+        else:
+            self.add(level, where, text + " (--fix repairs this)")
+
+
+def check_source(name, src, style_path, linked, r):
+    """Check one vector source. Returns its archive when it is a local file."""
+    def found(path):
+        try:
+            return read_archive(path)
+        except (OSError, ValueError) as e:
+            r.add("ERROR", name, "%s: %s" % (path, e))
+            return None
+
+    here = os.path.dirname(style_path)
+    url = src.get("url")
+    if not url and not src.get("tiles"):
+        if not linked:
+            r.add("ERROR", name, "the source has no url, and the collection has no local rel: pmtiles link")
+            return None
+        rel = "pmtiles://" + os.path.relpath(linked, here).replace(os.sep, "/")
+        r.repair("ERROR", name, "the source has no url, so no tiles load", lambda: src.update(url=rel))
+        return found(linked)
+    if not url:
+        return None
+    path = url.removeprefix("pmtiles://")
+    if "://" in path:
+        return None
+    path = os.path.normpath(os.path.join(here, path))
+    if not os.path.exists(path):
+        r.add("ERROR", name, "%s does not exist" % url)
+        return None
+    if not path.endswith(".pmtiles"):
+        return None
+    if not url.startswith("pmtiles://"):
+        r.repair("ERROR", name, "the url of an archive needs pmtiles:// before it",
+                 lambda: src.update(url="pmtiles://" + url))
+    archive = found(path)
+    if archive:
+        for key, want in (("minzoom", archive["min"]), ("maxzoom", archive["max"])):
+            if key in src and src[key] != want:
+                r.repair("ERROR", name, "%s is %s, and the archive has %s" % (key, src[key], want),
+                         lambda key=key, want=want: src.update({key: want}))
+    return archive
+
+
+def check_tile_layer(layer, archive, r):
+    """Compare a style layer with the tile layer it draws. Returns the column types."""
+    where, name = layer["id"], layer.get("source-layer")
+    if not archive or not archive["layers"]:
+        return None
+    if name not in archive["layers"]:
+        only = list(archive["layers"])
+        text = "source-layer is %s, and the archive has %s" % (name, ", ".join(only))
+        if len(only) == 1:
+            r.repair("ERROR", where, text, lambda: layer.update({"source-layer": only[0]}))
+            name = only[0]
+        else:
+            r.add("ERROR", where, text)
+            return None
+    tiles = archive["layers"][name]
+    lo, hi = tiles.get("minzoom", archive["min"]), tiles.get("maxzoom", archive["max"])
+    # Tiles are drawn past the last zoom of the archive, but not past that of
+    # a layer that stops earlier.
+    if layer.get("maxzoom", 24) <= lo or (hi < archive["max"] and layer.get("minzoom", 0) > hi):
+        r.add("ERROR", where, "it is on at zooms where the tiles do not have %s (%d to %d)" % (name, lo, hi))
+    return tiles.get("fields") or None
+
+
+def check_expressions(layer, fields, r):
+    where = layer["id"]
+    parts = [layer.get("paint", {}), layer.get("layout", {}), layer.get("filter", [])]
+    if fields:
+        for x in walk(parts):
+            if is_get(x) and x[1] not in fields:
+                r.add("ERROR", where, "the tiles have no column %s" % x[1])
+    for x in walk(parts):
+        if not isinstance(x, list) or not x or not isinstance(x[0], str):
+            continue
+        if x[0] == "match" and len(x) >= 5:
+            check_match(x, fields, where, r)
+        elif x[0] in ("step", "interpolate") and len(x) > 4:
+            s = stops(x)
+            if any(b <= a for a, b in zip(s, s[1:]) if isinstance(a, (int, float)) and isinstance(b, (int, float))):
+                r.add("ERROR", where, "the breaks of a %s do not increase: %s" % (x[0], s))
+
+
+def check_match(m, fields, where, r):
+    many = list(labels(m))
+    text = [isinstance(x, str) for x in many]
+    whole = all(isinstance(x, str) or float(x).is_integer() for x in many if not isinstance(x, bool))
+    if (any(text) and not all(text)) or not whole:
+        def to_text():
+            if m[1][0] != "to-string":
+                m[1] = ["to-string", m[1]]
+            m[2:-1:2] = [[as_text(v) for v in x] if isinstance(x, list) else as_text(x) for x in m[2:-1:2]]
+        r.repair("ERROR", where, "match labels must be all integers or all strings, or the style does not load", to_text)
+    elif fields and is_get(m[1]):
+        kind = str(fields.get(m[1][1], "")).lower()
+        if (kind == "number" and all(text)) or (kind == "string" and not any(text)):
+            r.add("ERROR", where, "%s is a %s in the tiles, and the match labels are not, so no branch applies"
+                  % (m[1][1], kind))
+    copies = drop_duplicates(copy.deepcopy(m))
+    if copies:
+        r.repair("ERROR", where, "%d match labels repeat an earlier one, or the style does not load" % copies,
+                 lambda: drop_duplicates(m))
+
+
+def check_paint(layer, layers, r):
+    where, kind, paint = layer["id"], layer["type"], layer.get("paint", {})
+    if paint.get(kind + "-opacity") == 0:
+        r.add("WARN", where, "%s-opacity is 0, so the layer does not show" % kind)
+    colour = paint.get(kind + "-color")
+    if isinstance(colour, str) and colour.lower() in WHITE:
+        if kind == "circle" and not paint.get("circle-stroke-width"):
+            r.add("WARN", where, "white circles with no stroke do not show on a light basemap")
+        if kind == "fill" and not paint.get("fill-outline-color"):
+            r.add("WARN", where, "a white fill with no outline does not show on a light basemap")
+    for column in dict.fromkeys(c for c, _ in ramps(colour)):
+        if guards(layer.get("filter"), column):
+            continue
+
+        def split(column=column):
+            gray = copy.deepcopy(layer)
+            gray["id"] = where + "-no-data"
+            gray["paint"][kind + "-color"] = NO_DATA
+            with_filter(gray, ["==", ["get", column], None])
+            with_filter(layer, ["!=", ["get", column], None])
+            layers.insert(layers.index(layer), gray)
+        r.repair("WARN", where, "a feature with no value for %s draws in black" % column, split)
+
+
+def check_labels(style, r, offline):
+    for layer in [l for l in style["layers"] if l["type"] == "symbol"]:
+        where, field = layer["id"], layer.get("layout", {}).get("text-field")
+        if field in (None, "", ["get"], ["get", ""]) and not layer.get("layout", {}).get("icon-image"):
+            r.repair("ERROR", where, "the label layer names no column", lambda l=layer: style["layers"].remove(l))
+            continue
+        if field and not style.get("glyphs"):
+            r.repair("ERROR", where, "the style has labels and no glyphs URL, so they do not show",
+                     lambda: style.update(glyphs=SERVICE_GLYPHS))
+    if offline or style.get("glyphs") != SERVICE_GLYPHS:
+        return
+    named = set()
+    for layer in style["layers"]:
+        stack = layer.get("layout", {}).get("text-font", [])
+        if stack and all(isinstance(x, str) for x in stack):
+            named.add(stack[0])
+        named |= {x[1][0] for x in walk(stack) if isinstance(x, list) and x[:1] == ["literal"]}
+    for font in sorted(named):
+        try:
+            if not is_hosted(font):
+                r.add("ERROR", "glyphs", "the tile service does not have %s and sends Noto Sans; "
+                      "see https://tiles.portolan-sdi.org/llms.txt" % font)
+        except OSError as e:
+            r.add("NOTE", "glyphs", "fonts not checked: %s" % e)
+            return
+
+
+def font_digest(font):
+    url = SERVICE_GLYPHS.replace("{fontstack}", urllib.parse.quote(font)).replace("{range}", "0-255")
+    with urllib.request.urlopen(url, timeout=20) as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def is_hosted(font):
+    """The service answers for every name, so compare with a family that does not exist."""
+    if font.lower().startswith("noto sans"):
+        return True
+    return font_digest(font) not in {font_digest("No Such Family " + cut) for cut in ("Regular", "Medium", "Italic")}
+
+
+def has_legend(style):
+    """The rule in portolan-browser's extractLegend, for a style's first legend."""
+    for layer in style["layers"]:
+        if layer["type"] in ("fill", "circle"):
+            e = layer.get("paint", {}).get(layer["type"] + "-color")
+            while isinstance(e, list) and e[:2] == ["step", ["zoom"]]:
+                e = e[2]
+            if isinstance(e, list) and e and e[0] in ("match", "step"):
+                if all(isinstance(c, str) for c in (e[3:-1:2] if e[0] == "match" else e[2::2])):
+                    return True
+    return False
+
+
+def lint(style, style_path, linked=None, fix=False, offline=True):
+    """Check one style. Returns a Report. With `fix`, changes `style`."""
+    r = Report(fix)
+    if style.get("version") != 8 or not style.get("layers"):
+        r.add("ERROR", "style", "it needs version 8 and at least one layer")
+        return r
+    archives = {}
+    for name, src in style.get("sources", {}).items():
+        if src.get("type") == "vector":
+            archives[name] = check_source(name, src, style_path, linked, r)
+    layers = style["layers"]
+    shaped = {(l.get("source"), l.get("source-layer")) for l in layers if l["type"] in ("fill", "line")}
+    for layer in list(layers):
+        if layer["type"] == "background":
+            continue
+        if layer.get("source") not in style.get("sources", {}):
+            r.add("ERROR", layer["id"], "the style has no source named %s" % layer.get("source"))
+            continue
+        circles = layer["type"] == "circle" and (layer["source"], layer.get("source-layer")) in shaped
+        if circles and not has_geometry_test(layer.get("filter")):
+            r.repair("ERROR", layer["id"], "it draws a circle at every vertex of a line or polygon",
+                     lambda l=layer: with_filter(l, POINTS_ONLY))
+        fields = check_tile_layer(layer, archives.get(layer["source"]), r)
+        check_expressions(layer, fields, r)
+        check_paint(layer, layers, r)
+    check_labels(style, r, offline)
+    if not has_legend(style):
+        r.add("NOTE", "style", "the browser shows no legend for it")
+    return r
+
+
+def collections(paths):
+    for root in paths:
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+            if "collection.json" in files:
+                yield d
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--fix", action="store_true")
+    p.add_argument("--offline", action="store_true", help="do not ask the tile service about fonts")
+    a = p.parse_args()
+    count = {"ERROR": 0, "WARN": 0, "NOTE": 0, "FIXED": 0}
+    styles = 0
+    for d in collections(a.paths):
+        with open(os.path.join(d, "collection.json"), encoding="utf-8") as f:
+            coll = json.load(f)
+
+        def show(level, name, where, text):
+            count[level] += 1
+            print("%-5s %s [%s] %s" % (level, os.path.join(d, name), where, text))
+
+        def local(href):
+            return None if "://" in href else os.path.normpath(os.path.join(d, href))
+
+        link = next((l for l in coll.get("links", []) if l.get("rel") == "pmtiles"), None)
+        linked = local(link["href"]) if link else None
+        if linked and os.path.exists(linked):
+            try:
+                there = read_archive(linked)["layers"]
+                for name in link.get("pmtiles:layers", []):
+                    if there and name not in there:
+                        show("ERROR", "collection.json", "pmtiles:layers", "%s is not in the archive, which has %s"
+                             % (name, ", ".join(there)))
+            except ValueError as e:
+                show("ERROR", link["href"], "pmtiles", str(e))
+        for key, asset in coll.get("assets", {}).items():
+            path = local(asset["href"]) if "style" in (asset.get("roles") or []) else None
+            if not path:
+                continue
+            styles += 1
+            try:
+                with open(path, encoding="utf-8") as f:
+                    style = json.load(f)
+            except (OSError, ValueError) as e:
+                show("ERROR", asset["href"], key, str(e))
+                continue
+            report = lint(style, path, linked, a.fix, a.offline)
+            for level, where, text in report.rows:
+                show(level, os.path.relpath(path, d), where, text)
+            if report.fixed:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(style, f, ensure_ascii=False, indent=2)
+                    f.write("\n")
+    print("%d styles: %d errors, %d warnings, %d notes, %d fixed"
+          % (styles, count["ERROR"], count["WARN"], count["NOTE"], count["FIXED"]))
+    return 1 if count["ERROR"] or not styles else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
