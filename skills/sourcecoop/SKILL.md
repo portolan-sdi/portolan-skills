@@ -1,6 +1,6 @@
 ---
 name: sourcecoop
-description: Upload geospatial data to Source Cooperative with proper metadata and READMEs using Portolan CLI.
+description: Publish a Portolan catalog on Source Cooperative. Covers the product, sign-in, the addresses for pushing and for reading, uploads from CI, and the check after the upload. Use when a catalog goes to source.coop, or when a push, a sign-in, or a query against Source Cooperative fails.
 ---
 
 <!-- drift: depends-on: portolan-cli, rashid, portolan-spec, source-coop-cli -->
@@ -27,16 +27,15 @@ brew install source-cooperative/tap/source-coop
 
 You also need a Source Cooperative account with write access to the repository. The proxy accepts a write from a member of the product or of its organization with the role `write_data`, `maintainers`, or `owners`. The user without access requests it at hello@source.coop.
 
-## Workflow Overview
+## Overview
 
 1. Gather the organization and product names.
-2. Sign in with `source-coop auth login`, confirm the product, set the remote and the endpoint in `.env`, and export the credentials.
-3. Initialize the catalog with a license.
-4. Add files.
-5. Write metadata: contact, license, providers, `source_url`.
-6. Generate READMEs and write `AGENTS.md`.
-7. Run the validator locally.
-8. Push, then probe the published host.
+2. Sign in, check that the product exists, set the remote and the endpoint, and export the credentials.
+3. Build and check the catalog.
+4. Push.
+5. Check the published catalog.
+
+A catalog in a repository that publishes from CI skips the push. It needs steps 1, 2, and 5, and [CI publish via OIDC](#ci-publish-via-oidc).
 
 ## Step 1: Gather Information
 
@@ -56,7 +55,9 @@ Other S3 tools, such as the aws CLI, use a different form for the same place: `s
 
 The same two values work for every storage region. Source Cooperative stores repositories in more than one region, such as `us-west-2`, `ca-central-1`, and an Azure region in West Europe. The proxy finds the region of the product. The remote contains no region.
 
-Do not use a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/` or `s3://ca-central-1.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`.
+Do not push to a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`. Readers do use the regional bucket, for [partitioned data](#addresses-for-readers).
+
+Ask the user for one more decision when they publish several small datasets: one product for each dataset, or one product for all of them. A dataset with its own title, licence, and citation gets its own product, because the product page shows one README. In a product with a single collection, put the data files next to `collection.json`, without more folders. Add folders when the product holds several collections or many partitions.
 
 ## Step 2: Sign in and set the remote
 
@@ -74,7 +75,9 @@ ssh -L 8400:127.0.0.1:8400 user@server
 source-coop auth login --port 8400
 ```
 
-Run the second command on the server. Open the URL that it prints in a local browser.
+Run the second command on the server. Open the URL that it prints in a local browser. The port in both commands must be the same, and the SSH connection must stay open until the sign-in ends.
+
+On a server without a keyring, the CLI keeps the session in `~/.cache/source-coop/session.json`. Anyone who can read that file can write to your products. Run `source-coop auth logout` when you leave a shared machine.
 
 ### The product
 
@@ -85,7 +88,20 @@ source-coop product view {org}/{product} --json
 source-coop member list {org}/{product}
 ```
 
-`product view --json` gives the product's `s3_uri` and `s3_endpoint` in the form for the aws CLI. Do not copy them into `.env`. Use the values from [Step 1](#step-1-gather-information). The product's member list leaves out members of the organization, so run `source-coop member list {org}` for them too. When the product does not exist, `source-coop product create {org}/{product}` creates it. Choose the data connection with care: you cannot change it after creation, and a read-only connection refuses every write.
+`product view --json` gives the product's `s3_uri` and `s3_endpoint` in the form for the aws CLI. Do not copy them into `.env`. Use the values from [Step 1](#step-1-gather-information). The product's member list leaves out members of the organization, so run `source-coop member list {org}` for them too. 
+When the product does not exist, the push fails with [`bucket not found`](#bucket-not-found). Create the product first:
+
+```bash
+source-coop product create {org}/{product}
+```
+
+The command asks for the title, the description, the data connection, and the visibility. Without a terminal, give them all as flags, or create the product on the website. Confirm the values with the user first:
+
+- **Data connection.** This is the storage behind the product, and you cannot change it later. A read-only connection refuses every write.
+- **Product name.** It becomes part of every URL. Use a short name in lower case with hyphens.
+- **Visibility.** Choose `unlisted` for a new catalog when the data connection allows it. Then the product is not in the public lists while you check it. Do not count on `unlisted` to protect data that must stay secret. After the checks in [Step 5](#step-5-check-the-published-catalog) pass, run `source-coop product edit {org}/{product} --visibility public`.
+
+You need the right to create products in the organization. If the command refuses, ask an owner of the organization to create the product and to give you write access.
 
 ### The remote
 
@@ -145,16 +161,23 @@ aws s3 ls s3://{org}/{product}/ --profile source-coop --recursive
 
 Local publishing can use `AWS_PROFILE=source-coop` with the profile above. CI uses a service account and a GitHub OpenID Connect (OIDC) token. Follow Source Cooperative's [automated access guide](https://docs.source.coop/automated-access) for the current sign-in UI and credential exchange.
 
-1. Inspect existing service accounts and workflow trust before creating another. Grant read and write access to the product through that service account.
-2. Create a GitHub environment named `source-coop`. Set its Actions variable `SOURCE_SA_ID` to the service account ID. In Source Cooperative, add a GitHub workflow sign-in for the repository and choose Environment `source-coop`.
-3. Check the repository's subject configuration with the read-only commands below. Use `sub_claim_prefix` when the response provides it. With immutable subjects, it has the form `repo:<owner>@<owner-id>/<repo>@<repo-id>`. Retain the numeric IDs.
+1. Look for an existing service account with `source-coop service-account list {org}`. Create one only when none fits. An account that exists already gets access with `source-coop service-account edit <id> --access {org}/{product}=write`. Give it write access to the products that this repository publishes and no others.
+2. Create a GitHub environment named `source-coop`, and limit it to the branch that publishes.
+3. Create the service account, and let it trust that environment:
+
+```bash
+source-coop service-account create {org}--{name} --name "{name}" --access {org}/{product}=write
+source-coop service-account sign-in add {org}--{name} --github {owner}/{repo} --environment source-coop
+```
+
+4. Set the Actions variable `SOURCE_SA_ID` of the environment to the ID of the service account.
+5. Look at the trusted subject with `source-coop service-account view {org}--{name}`. It must match the subject that GitHub sends for this repository, and end in `:environment:source-coop`:
 
 ```bash
 gh api repos/{owner}/{repo}/actions/oidc/customization/sub
-gh api repos/{owner}/{repo} --jq '{owner: .owner.login, owner_id: .owner.id, repo: .name, repo_id: .id}'
 ```
 
-An environment job needs the subject suffix `:environment:source-coop`, rather than `:ref:refs/heads/main`. Compare the exact trusted subject with the repository's configuration. [GitHub's OIDC reference](https://docs.github.com/en/actions/reference/security/oidc) explains immutable prefixes and custom subjects. Older repositories can use the name-only prefix. Check the format for each repository. Restrict the environment's deployment branches to the intended publishing branch.
+Some repositories have numeric ids in the subject, in the form `repo:<owner>@<owner-id>/<repo>@<repo-id>`. The CLI asks GitHub which form applies. For a private repository, it needs `GH_TOKEN` to do that. [GitHub's OIDC reference](https://docs.github.com/en/actions/reference/security/oidc) explains the forms.
 
 Add the credential step to the existing publish job, with `environment: source-coop` and `id-token: write`:
 
@@ -185,89 +208,13 @@ jobs:
 
 Keep the existing publishing script and concurrency group. Test authentication with a read-only listing of the granted prefix before uploading. For `AccessDenied`, check the account ID, product grant, and exact subject, including the environment suffix. Do not broaden trust to bypass a mismatch.
 
-## Step 3: Initialize Catalog
+## Step 3: Build and check the catalog
 
-`portolan init` requires a license. With `--auto` and no `--license`, it exits with `PRTLN-VAL004`. Every collection inherits the catalog license, and `portolan add` refuses a collection without one.
+Build the catalog with the [`portolan-bootstrap`](../portolan-bootstrap/SKILL.md) skill, or with the commands in the [`portolan-cli`](../portolan-cli/SKILL.md) skill. Styles belong to the `portolan-styles` skill. Most uploads are copies of data from another organization, so the publisher of the data and the host of the catalog differ. The host is whoever maintains the catalog, not AWS or Source Cooperative.
 
-```bash
-portolan init --title "{product_title}" --auto --license CC-BY-4.0
-portolan info
-```
+Run `portolan check` before every push, and fix every error.
 
-`init` writes `catalog.json`, `AGENTS.md`, and `README.md` beside each other, linked with `rel: agents` and `rel: describedby` (PORTO-CORE-005, PORTO-CORE-061, PORTO-CORE-062). It also writes `versions.json`. That file is a CLI artifact, not part of the spec.
-
-## Step 4: add files
-
-Files must sit in collection subdirectories. Files at the catalog root are skipped.
-
-```bash
-mkdir -p buildings
-mv *.parquet buildings/
-portolan add .
-```
-
-Add `--pmtiles` for vector collections so the catalog provides a render path (PORTO-CORE-065). The CLI writes the PMTiles as a `rel: pmtiles` link with a `pmtiles:layers` array (PORTO-FMT-011) and a default style asset under `styles/`.
-
-## Step 5: write metadata
-
-`portolan metadata init` writes a `.portolan/metadata.yaml` template at every STAC level. `portolan metadata validate` requires `contact.name`, `contact.email`, and `license`. The CLI requires no other field. The spec requires more.
-
-Fill these fields at every level:
-
-- `contact`: name and email of the maintainer.
-- `license`: an SPDX identifier.
-- `providers`: at least one `producer`, the organization that created the data (PORTO-CORE-047). The `host` is whoever maintains this catalog, not AWS or Source Cooperative. Leave the host out and the CLI derives it from `contact`. The host needs a `url` or an `email` (PORTO-CORE-051).
-- `source_url`: the page the data came from.
-
-Most Source Cooperative uploads are mirrors. The producer and the host differ. A mirror needs a `via` link (PORTO-CORE-053) and an `updated` field (PORTO-CORE-057). The CLI derives both from `providers` and `source_url` when you run `portolan add`. If the source has its own STAC catalog, add the `canonical` link by hand (PORTO-CORE-054).
-
-Temporal defaults for items without a date live under `defaults.temporal` in the same file. There is no `temporal_extent` key.
-
-Recommended fields: `keywords`, `citation`, `attribution`, `processing_notes`, and `known_issues`.
-
-```bash
-portolan metadata init
-portolan metadata validate
-```
-
-## Step 6: Generate READMEs and write AGENTS.md
-
-```bash
-portolan readme
-```
-
-Never hand-edit a generated README. Edit `.portolan/metadata.yaml` and regenerate. PORTO-CORE-063 requires four things in the README:
-
-- the title
-- the description
-- the license
-- the data provenance
-
-`AGENTS.md` is not generated from metadata. The CLI scaffolds a stub. Replace the stub at the catalog and at every collection with real content. Describe the data, explain how the files connect, and show queries you ran against the data. Follow the `portolan-bootstrap` skill and `specs/best-practices/documentation.md` for what belongs there.
-
-## Linking to Source Cooperative
-
-Source Cooperative serves the same objects under two hostnames. `source.coop` renders a page a person can read. `data.source.coop` returns raw bytes.
-
-- `source.coop`: the human-facing host. Use it in `metadata.yaml` links, STAC `description` fields, generated READMEs, and issue and pull request bodies.
-- `data.source.coop`: STAC asset `href` values, `curl`, DuckDB `read_parquet()`, anything a client resolves programmatically.
-
-```
-https://source.coop/{org}/{product}                       # human-facing page
-https://data.source.coop/{org}/{product}/catalog.json     # machine-facing bytes
-```
-
-## Step 7: Validate before push
-
-An object conforms only when it passes the validator. Run it before every push and fix every error:
-
-```bash
-portolan check
-```
-
-Read the PTL rule ids in the output. Each one cites the spec requirement it enforces.
-
-## Step 8: Push and probe
+## Step 4: Push
 
 Push from a shell with fresh credentials:
 
@@ -277,23 +224,66 @@ portolan push --dry-run
 portolan push --verbose
 ```
 
-`--workers` sets the number of parallel collections and has no cap. `--concurrency` sets the concurrent uploads within a collection and defaults to 8. On a home network, leave `--adaptive` on and lower `--chunk-concurrency` before you raise anything.
+For thousands of files, or for files larger than 5 GB, read [bulk-upload.md](reference/bulk-upload.md) first.
 
-After the push, check the published catalog with standalone rashid 0.5.2.
-The host must honor range requests for files read in parts (PORTO-CORE-043)
-and provide CORS headers for metadata and assets (PORTO-CORE-045).
+## Step 5: Check the published catalog
 
 ```bash
 rashid check https://data.source.coop/{org}/{product}/catalog.json
 ```
 
-Then open the catalog in the browser and confirm the default style renders visible data: `https://browser.portolan-sdi.org/#/external/data.source.coop/{org}/{product}/catalog.json`.
+This reads the published files and tests range requests and CORS headers (PORTO-CORE-043, PORTO-CORE-045).
 
-## Styles
+Caches can serve an old `collection.json` or `catalog.json` for some minutes after a push. When the check reports something that you fixed, ask for a fresh copy and compare it with the local file before you push again:
 
-Styles are collection-level assets with the `style` role and media type `application/vnd.mapbox.style+json` (PORTO-CORE-069, PORTO-FMT-015). With more than one style, exactly one asset carries both `style` and `default` (PORTO-CORE-070). The CLI writes the source URL in each style as `pmtiles://../<file>.pmtiles`. A bare relative path fails to load in MapLibre. There is no `portolan:styles` array in the spec.
+```bash
+curl -fsS -H 'Cache-Control: no-cache' \
+  "https://data.source.coop/{org}/{product}/catalog.json?t=$(date +%s)" | diff - catalog.json
+```
 
-Style files upload with `portolan push` like any other asset. For how many styles to write and what they should show, follow the `portolan-bootstrap` skill and `specs/best-practices/styling.md`.
+A script that runs after an upload and reads the same file needs this too. Otherwise it can work from the version before the upload.
+
+Then open the catalog in the browser and confirm that the default style shows data: `https://browser.portolan-sdi.org/#/external/data.source.coop/{org}/{product}/catalog.json`.
+
+## Addresses for readers
+
+| Use | Address |
+|---|---|
+| A page for people | `https://source.coop/{org}/{product}` |
+| One file, for a program | `https://data.source.coop/{org}/{product}/<path>` |
+| A set of partition files | `s3://<region>.opendata.source.coop/{org}/{product}/<path>/*.parquet` |
+
+Use the first form in descriptions, READMEs, `metadata.yaml` links, issues, and pull requests. Use the second for the `href` of STAC assets, for `curl`, and for DuckDB queries on one file.
+
+### Partitioned data
+
+A pattern with `*` needs a listing of the folder, and plain HTTPS has none. DuckDB sends the `*` as part of the file name and gets 404. So `partition:glob` must name the bucket (PORTO-FMT-064).
+
+The bucket depends on the data connection of the product. `us-west-2.opendata.source.coop` and `ca-central-1.opendata.source.coop` are two of them. Take the region from the product's data connection, and prove that the address works without credentials:
+
+```bash
+aws s3 ls s3://us-west-2.opendata.source.coop/{org}/{product}/ --no-sign-request --region us-west-2
+```
+
+A product on an Azure connection has no such S3 bucket. Test a listing before you publish a pattern for it.
+
+The bucket name contains dots, and the usual S3 address then fails the TLS check. Tell readers to use path addressing. Put this in the collection's `AGENTS.md`, with the real region, and run it before you publish:
+
+```sql
+INSTALL httpfs; LOAD httpfs;
+CREATE SECRET (TYPE s3, PROVIDER config, REGION 'us-west-2', URL_STYLE 'path');
+SELECT count(*) FROM read_parquet('s3://us-west-2.opendata.source.coop/{org}/{product}/<path>/*.parquet');
+```
+
+Say in the same place that one file needs no setup at all.
+
+### Links in a README
+
+Source Cooperative shows the README on the product page. Write full URLs in it. The page address has no slash at the end, so a relative link such as `AGENTS.md` opens a page outside the product.
+
+Give each link a label that says what is behind it: the publisher's page, the original file, the schema documentation, or this catalog. Do not call every external page "source".
+
+To test a link to `source.coop`, look at the page. The site answers 200 for every path, also for paths that do not exist, so the status code proves nothing.
 
 ## Troubleshooting
 
@@ -326,6 +316,7 @@ The proxy returns `NoSuchBucket: bucket not found: {name}` when the first path s
 
 - When the name is your product, the request had no organization. Check that `PORTOLAN_S3_ENDPOINT` ends in `/{org}` and that `AWS_ENDPOINT_URL_S3` is not set.
 - When the name is your organization, check its spelling in `PORTOLAN_S3_ENDPOINT`.
+- When both are right, the product may not exist yet. Look it up and create it as in [The product](#the-product).
 
 ### Leftover push backups
 
@@ -334,7 +325,7 @@ A push that used `s3://{org}/{product}/` as the remote reports `Could not delete
 The new data is live in spite of the error. The copies of the old files stay in the product under `.portolan/push-backup/`, where anyone can read them if the product is public. Later pushes do not remove them.
 
 1. Correct `.env` as in [the remote](#the-remote), and run `portolan push` again. It must finish without an error.
-2. Check the published catalog as in [Step 8](#step-8-push-and-probe). Delete the backups only after this check passes and while no push is running. After an interrupted push, a backup can be the only copy of an old file.
+2. Check the published catalog as in [Step 5](#step-5-check-the-published-catalog). Delete the backups only after this check passes and while no push is running. After an interrupted push, a backup can be the only copy of an old file.
 3. List the backups, delete them, and list again. The second listing must be empty:
 
 ```bash
@@ -354,35 +345,8 @@ portolan push
 
 ### Slow uploads
 
-Raise `--concurrency` first, then `--workers` when the catalog has many collections. Watch for errors.
-
-### Metadata validation fails
-
-Run `portolan metadata validate`. Add the missing `contact.name`, `contact.email`, or `license` to the named `metadata.yaml`.
+`--concurrency` sets the uploads within one collection, and `--workers` the collections that upload at the same time. Raise `--concurrency` first. On a home network, leave `--adaptive` on and lower `--chunk-concurrency` instead.
 
 ### Live probe fails
 
-A CORS or range finding from `rashid check --live` names a host you do not control. Report it to hello@source.coop with the failing URL and the rule id.
-
-## Complete Example
-
-```bash
-cd ~/data/phl-aerial-imagery
-portolan init --title "Philadelphia Aerial Imagery" --auto --license CC-BY-4.0
-cat > .env << 'EOF'
-PORTOLAN_REMOTE=s3://phl-aerial-imagery/
-PORTOLAN_S3_ENDPOINT=https://data.source.coop/nlebovits
-EOF
-source-coop auth login
-portolan add . --pmtiles
-portolan metadata init
-# Edit .portolan/metadata.yaml: contact, license, providers, source_url
-portolan metadata validate
-portolan readme
-# Write AGENTS.md at the catalog and at every collection
-portolan check
-eval "$(source-coop creds --format env)"
-portolan push --verbose
-rashid check --live \
-  --live-base-url https://data.source.coop/nlebovits/phl-aerial-imagery/ .
-```
+A CORS or range finding from `rashid check` names a host you do not control. Report it to hello@source.coop with the failing URL and the rule id.
