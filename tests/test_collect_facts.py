@@ -276,6 +276,20 @@ def test_prepare_sql_uses_the_explicit_base(facts_mod):
     assert "'https://h.example/c/roads/roads/data.parquet'" in default
 
 
+def test_prepare_sql_rewrites_list_of_paths(facts_mod):
+    code = "SELECT count(*) FROM read_parquet(['roads/a.parquet',\n 'https://other.example/b.parquet', 'rivers/c.parquet'], union_by_name=true)"
+    doc = "https://h.example/c/roads/AGENTS.md"
+    base = "https://h.example/c/"
+    rewritten, paths = facts_mod.prepare_sql(code, doc, base)
+    assert rewritten == code.replace("roads/a.parquet", base + "roads/a.parquet").replace("rivers/c.parquet", base + "rivers/c.parquet")
+    assert paths == [
+        f"roads/a.parquet -> {base}roads/a.parquet",
+        f"rivers/c.parquet -> {base}rivers/c.parquet",
+    ]
+    default, _ = facts_mod.prepare_sql(code, doc)
+    assert "https://h.example/c/roads/roads/a.parquet" in default
+
+
 def test_sql_setup_statements(facts_mod):
     code = "INSTALL spatial;\nLOAD spatial; -- for ST_ functions\nSET VARIABLE base = 'https://h.example';\nSELECT 1;\nCREATE OR REPLACE SECRET s (TYPE s3);"
     assert facts_mod.sql_setup_statements(code) == [

@@ -51,10 +51,13 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 NUMBER_RE = re.compile(r"(?<![\w.#/-])(\d{1,3}(?:[,  ]\d{3})+|\d+(?:\.\d+)?)(\s?%|\s+[A-Za-z][A-Za-z-]*)?")
 # data.source.coop serves raw bytes. For a document or a folder, a reader needs the source.coop page.
 RAW_PAGE_RE = re.compile(r"https://data\.source\.coop/(?:[^\s?#]*/)?(?:[^\s?#/.]*|[^\s?#/]*\.md)(?:[?#].*)?$", re.IGNORECASE)
-READ_FN_RE = re.compile(
-    r"\b(read_parquet|parquet_scan|read_csv|read_csv_auto|read_json|read_json_auto|st_read|parquet_metadata|parquet_file_metadata)\s*\(\s*'([^']+)'",
+READ_FUNCTIONS = r"read_parquet|parquet_scan|read_csv|read_csv_auto|read_json|read_json_auto|st_read|parquet_metadata|parquet_file_metadata"
+READ_FN_RE = re.compile(rf"\b({READ_FUNCTIONS})\s*\(\s*'([^']+)'", re.IGNORECASE)
+READ_LIST_RE = re.compile(
+    rf"\b(?:{READ_FUNCTIONS})\s*\(\s*\[\s*(?P<paths>'[^']+'(?:\s*,\s*'[^']+')*\s*,?)\s*\]",
     re.IGNORECASE,
 )
+LIST_PATH_RE = re.compile(r"(')([^']+)'")
 # DuckDB also accepts quoted paths in FROM and JOIN. `IS DISTINCT FROM 'x'`
 # matches without groups, because it compares a value.
 SCAN_RE = re.compile(r"\bDISTINCT\s+FROM\s+'[^']*'|\b(FROM|JOIN)\s+'([^']+\.[A-Za-z0-9]+)'", re.IGNORECASE)
@@ -874,7 +877,10 @@ def classify(out: dict, text: str) -> dict:
 def relative_scans(code: str, doc_ref: str) -> list[tuple[re.Match, str, str]]:
     """Find the relative paths that a query reads, with the address of each file."""
     out = []
-    for m in [*READ_FN_RE.finditer(code), *SCAN_RE.finditer(code)]:
+    matches = [*READ_FN_RE.finditer(code), *SCAN_RE.finditer(code)]
+    for match in READ_LIST_RE.finditer(code):
+        matches.extend(LIST_PATH_RE.finditer(code, match.start("paths"), match.end("paths")))
+    for m in matches:
         path = m.group(2)
         if path is None or is_url(path) or path.startswith(("s3://", "gs://", "/")):
             continue
