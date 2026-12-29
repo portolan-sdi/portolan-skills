@@ -121,7 +121,7 @@ HDX `groups` are ISO 3166 alpha-3 country codes, such as `zwe`. They are not key
 
 Show the user the record URL. Then show one table row per field, with the current value, the proposed value, and the record field it came from. Mark each field that a person already wrote as a conflict. Write nothing until the user approves.
 
-Write and apply `metadata.yaml` as `portolan-bootstrap` describes: edit the file, then run `portolan add` with `--force` so the collection reads it. Validate first:
+Validate the file, and then apply it with `portolan add --force`, as the [build step of `portolan-bootstrap`](../portolan-bootstrap/SKILL.md#step-4-build) describes:
 
 ```bash
 portolan metadata validate parcels --no-recursive

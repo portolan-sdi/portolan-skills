@@ -15,7 +15,7 @@ Keep the public catalog base URL, source repository, issue tracker, hosting page
 
 On Source Cooperative, use `https://source.coop/<account>/<repo>` for the hosting page and `data.source.coop` for JSON files. Reserve `via` links for the original data source.
 
-Unless the publisher provides another browser, use the [canonical Portolan browser URL](https://github.com/portolan-sdi/portolan-ops/blob/main/copy/urls.md). To open a published JSON file, use this route:
+Unless the publisher provides another browser, use the Portolan browser. To open a published JSON file, use this route:
 
 ```text
 https://browser.portolan-sdi.org/#/external/<host>/<path-to-json>
