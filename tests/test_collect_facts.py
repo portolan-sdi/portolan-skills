@@ -635,6 +635,18 @@ def test_base_url_reads_the_local_files(facts_mod, catalog, tmp_path):
     assert str(catalog / "roads" / "data.parquet") not in broken
 
 
+def test_blocks_read_a_sibling_collection(facts_mod, catalog, tmp_path):
+    query = "SELECT count(*) AS n FROM read_parquet('../rivers/data.parquet')"
+    (catalog / "roads" / "README.md").write_text(
+        f"# r\n```sql\n{query}\n```\n```python\nimport duckdb\nprint(duckdb.sql(\"{query}\").fetchall())\n```\n"
+        "```python\nopen('../made-by-docs.txt', 'w').write('x')\n```\n"
+    )
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links")
+    sql, py, write = [q for q in facts["queries"] if q["doc"] == "README.md"]
+    assert sql["rows"] == [["5"]] and "(5,)" in py["stdout"]
+    assert write["ok"] is True and not list(catalog.rglob("made-by-docs.txt"))
+
+
 def test_base_url_stays_inside_the_catalog(facts_mod, monkeypatch, tmp_path):
     monkeypatch.setattr(facts_mod, "BASE_URL", BASE)
     monkeypatch.setattr(facts_mod, "LOCAL_ROOT", str(tmp_path))

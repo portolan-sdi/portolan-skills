@@ -533,19 +533,30 @@ IMPORT_PACKAGES = {
 
 
 def work_dir(doc_ref: str, local_root: str | None) -> str:
-    """Create a scratch directory with links to local catalog files."""
+    """Create a scratch directory with links to local catalog files.
+
+    The directories above it are copied as links too, so `../` works.
+    """
     import tempfile
 
     base = OUT_DIR / "work"
     base.mkdir(parents=True, exist_ok=True)
     path = tempfile.mkdtemp(dir=base)
-    if local_root:
-        src = os.path.dirname(doc_ref)
-        for name in os.listdir(src):
+    if not local_root:
+        return path
+    source = local_root
+    steps = Path(os.path.relpath(os.path.dirname(doc_ref), local_root)).parts
+    for step in [*steps, None]:
+        for name in os.listdir(source):
+            if name == step:
+                continue
             try:
-                os.symlink(os.path.join(src, name), os.path.join(path, name))
+                os.symlink(os.path.join(source, name), os.path.join(path, name))
             except OSError:
                 pass
+        if step:
+            source, path = os.path.join(source, step), os.path.join(path, step)
+            os.mkdir(path)
     return path
 
 
