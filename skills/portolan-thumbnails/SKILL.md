@@ -18,7 +18,7 @@ Most bad thumbnails have a bad frame: tall data in a wide card, points so far aw
 - A local copy of the collection, with a thumbnail asset. `portolan add` writes that asset.
 - An agent that can look at images. [Step 3](#step-3-look-at-the-image) needs one.
 
-Set `SKILL` to the directory of this file. The commands below use it to find `scripts/`.
+Set `SKILL` to the directory of this file. The commands below use it to find `scripts/`. To find missing tools, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill portolan-thumbnails`.
 
 The style belongs to `portolan-styles`. Run [its checker](../portolan-styles/SKILL.md#check-the-style) before you render, because a style defect looks like a bad thumbnail.
 
@@ -29,19 +29,19 @@ bash "$SKILL/scripts/start_server.sh"
 # health=200 pid=4242 port=13579 log=/tmp/chiitiler-13579.log
 ```
 
-The script installs chiitiler from npm once, and starts it in the background. To use another port, export `PORT` for this script and for `render.py`. Stop the server with `kill <pid>` when you finish.
+The script installs chiitiler from npm once, and starts it in the background. To use another port, export `PORT` for this script and for `render.py`. Stop the server with `kill <pid>` when you finish. It answers this machine only, because chiitiler can read any local file that a style names.
 
-Skip this step when no collection has PMTiles. `render.py` draws COG and GeoParquet by itself. This also helps where Node.js or npm is not available: add `--data parcels/parcels.parquet` to draw the GeoParquet of a collection that has PMTiles.
+Without the server, `render.py` still draws COG and GeoParquet files, on a white background. Only the basemap needs chiitiler then. This also helps where Node.js or npm is not available: add `--data parcels/parcels.parquet` to draw the GeoParquet of a collection that has PMTiles.
 
 ## Step 2: Render one collection
 
 ```bash
 uv run "$SKILL/scripts/render.py" parcels/
-# {"gate": "PASS", "changed": 0.0682, "frame": "trimmed", "bbox": "-71.21,42.24,-70.90,42.39",
-#  "zoom": 12.19, "basemap": "portolan-positron", "credit": "© OpenStreetMap contributors, Protomaps", ...}
+# {"gate": "PASS", "changed": 0.0683, "frame": "trimmed", "bbox": "-71.21,42.24,-70.90,42.39",
+#  "zoom": 12.15, "basemap": "portolan-paper", "credit": "© OpenStreetMap contributors, Protomaps", ...}
 ```
 
-The script reads the thumbnail path, the default style, and the data from `collection.json`. It tries the full extent, then the extent without the outliers, then the densest places, and stops when data covers 5% of the image. It writes the image to the path of the thumbnail asset. When a render fails, the old thumbnail stays.
+The script reads the thumbnail path, the default style, and the data from `collection.json`. It tries the full extent, then the extent without the outliers, then the densest places, and stops when data covers 5% of the image. It leaves out a frame that is almost all data, because that is the inside of one feature. It writes the image to the path of the thumbnail asset. When a render fails, the old thumbnail stays.
 
 `gate` is the first of two gates. It compares the image with the same basemap without data, at the final size:
 
@@ -60,7 +60,7 @@ The number does not say that a frame is good. Choose the frame yourself when the
 | `--rank 1` | The next densest place, when two collections show the same neighborhood |
 | `--exclude W,S,E,N` | Far islands, or a cluster that is an error in the data |
 | `--center LON,LAT --zoom Z` | A place that you know |
-| `--bbox W,S,E,N` | An exact area. The script widens it to 3:2 |
+| `--bbox W,S,E,N` | An exact area, with no margin. The script widens it to 3:2. The `bbox` of the record gives the same frame again |
 | `--density` | A GeoParquet file with so many points that they cover each other |
 | `--scale 1` | Dense points. The default of 2 draws labels, lines, and points twice as large, so that they show on a small card |
 
@@ -68,7 +68,7 @@ The number does not say that a frame is good. Choose the frame yourself when the
 
 ### Rasters and collections of many files
 
-The script draws a COG in the colors that portolan-browser uses. [Rasters](../portolan-styles/SKILL.md#rasters) explains where those come from.
+The script draws a COG in the colors that portolan-browser uses, with one exception. When no metadata sets the colors, it uses the color table in the file, which the browser does not read. It says so in `note`. Add the classes to the metadata, and render again. [Rasters](../portolan-styles/SKILL.md#rasters) explains where those come from.
 
 - **Many images in one collection.** The script draws the overview of the collection when it has one. Otherwise, name one item: `--data scenes/scene-12/scene-12.tif`.
 - **Images on other servers, or far from each other.** Draw their footprints: `--data scenes/items.parquet`. Say in the title of the thumbnail that it shows footprints.
@@ -100,7 +100,7 @@ Mix full extents and close views. Try three times at most for one collection. So
 
 ### The record
 
-`render.py` writes one row for each collection to `.portolan/framing.tsv` in the catalog, with the frame, the share of data, the basemap, and `review` = `pending`. Change `pending` to `pass` after you look at the image. Commit the file with the catalog. The next refresh can then use the same frame with `--bbox`, and a row that still says `pending` shows that nobody looked. `portolan push` does not upload it.
+`render.py` writes one row for each collection to `.portolan/framing.tsv` in the catalog, with the frame and its rank, the center, the zoom, the share of data, the basemap, and `review` = `pending`. Change `pending` to `pass` after you look at the image. Commit the file with the catalog. The next refresh can then use the same frame with `--bbox`, and a row that still says `pending` shows that nobody looked. `portolan push` does not upload it.
 
 ## Step 4: Refresh the metadata and publish
 
@@ -121,9 +121,9 @@ Then publish as the `AGENTS.md` of the catalog says. A catalog in Git often uses
 
 ## Basemap and fonts
 
-The default basemap is `portolan-positron` from the [Portolan tile service](https://tiles.portolan-sdi.org/basemaps/). It needs no key, it is light gray, and its place names tell a reader where the map is. Its labels are drawn above the data, so a solid fill does not hide them.
+The default basemap is `portolan-paper` from the [Portolan tile service](https://tiles.portolan-sdi.org/basemaps/), because portolan-browser opens its maps on it, so the card and the map look the same. It needs no key. Its labels are drawn above the data, so a solid fill does not hide them.
 
-Give another style of the service by its name, such as `--basemap portolan-dark` for light-colored data. portolan-browser opens its maps on `portolan-paper`, so use that when the thumbnail must look the same as the map. [llms.txt](https://tiles.portolan-sdi.org/llms.txt) lists the styles. Avoid a basemap with green parks and blue water under a layer that uses those colors.
+Give another style of the service by its name, such as `--basemap portolan-positron`, a quieter light gray for pale data, or `--basemap portolan-dark` for very light colors. [llms.txt](https://tiles.portolan-sdi.org/llms.txt) lists the styles. Avoid a basemap with green parks and blue water under a layer that uses those colors.
 
 - **The service does not answer.** The script draws the data on white and says so in `note`. Render again later if you want a basemap.
 - **`--basemap none`** gives the white background on purpose.

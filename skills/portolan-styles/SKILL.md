@@ -11,7 +11,7 @@ A style is good when a reader learns something from the map that the bounding bo
 
 The [visualization section](https://github.com/portolan-sdi/portolan-spec/blob/v0.3.0/specs/portolan/core.md#visualization) of the specification has the rules for style assets, and [styling.md](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/styling.md) has general advice. Read both before you start.
 
-The scripts are in `scripts/` beside this file. In the commands below, `SKILL` is the directory of this skill. `lint_style.py` needs Python only. The other scripts need [uv](https://docs.astral.sh/uv/), which installs what they import.
+The scripts are in `scripts/` beside this file. In the commands below, `SKILL` is the directory of this skill. `lint_style.py` needs Python only. The other scripts need [uv](https://docs.astral.sh/uv/), which installs what they import. To find missing tools, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill portolan-styles`.
 
 ## Find the publisher's cartography first
 
@@ -19,7 +19,7 @@ The publisher chose colors that its users know. Before you design your own, look
 
 Those files are evidence for your colors. They are not Portolan styles, so do not give them the `style` role. Give that role only to a MapLibre style that draws the tiles of this collection.
 
-portolan-cli converts an SLD whose rules test for one value. It skips a rule that tests for a range, and it does not warn. A rule that combines a value and a range converts to the value alone, which is wrong. Convert those files with this script, and give it the name of the layer in the tiles:
+portolan-cli converts an SLD whose rules test for one value. It skips a rule that tests for a range, and it does not warn. When every rule tests for a range, it reports `No valid symbolizers found in SLD rules`, although the symbolizers are valid. Convert a file whose rules test one column for ranges with this script, and give it the name of the layer in the tiles:
 
 ```bash
 uv run "$SKILL/scripts/sld_graduated.py" source.sld parcels \
@@ -27,7 +27,8 @@ uv run "$SKILL/scripts/sld_graduated.py" source.sld parcels \
 ```
 
 - **Record the source.** Keep the SLD file, its URL, and its SHA-256 digest, so that a later refresh shows whether the publisher changed it. If the license allows it, add the legend image of the publisher as an asset with the `metadata` role.
-- **Record what the conversion changed.** The script prints a warning for each rule that it skips and each gap between classes. Put those in the description of the style.
+- **Record what the conversion changed.** The script prints a warning for rules that test no range, and for each gap or overlap between classes. Put those in the description of the style.
+- **Write the style by hand when the script stops.** It stops at a rule that tests a range together with a value or a second column, because one `step` cannot hold that. portolan-cli converts such a rule to the value alone, which is wrong, so do not use its result. Give each value its own style, with a filter for the value and a `step` for the ranges.
 
 ## Measure the data
 
@@ -60,7 +61,7 @@ Save each style in the `styles/` directory of the collection. When an archive wi
 
 ### Give missing values their own layer
 
-MapLibre draws a feature in **black** when a `step` or `interpolate` expression gets no number. A `case` or `coalesce` around the expression repairs the color and removes the legend. Filter the empty features out of the data layer, and draw them in a gray layer below it:
+MapLibre draws a feature in **black** when a `step` or `interpolate` expression gets no number. A `coalesce` around the expression does not help. A `case` with a `has` test repairs the color and removes the legend. Filter the empty features out of the data layer, and draw them in a gray layer below it:
 
 ```json
 [
@@ -87,7 +88,7 @@ A label in a `match` must have the type that the tiles hold. The tiles of a code
 ["match", ["get", "class"], 11, "#466b9f", 21, "#dec5c5", "#cccccc"]
 ```
 
-With `"11"` and `"21"` as labels, the style is valid and every feature gets the fallback color. Labels must be all integers or all text. MapLibre refuses the whole style when they are mixed, when one is a decimal number, or when one appears twice. For a column that holds `11.0`, use `["to-string", ["get", "class"]]` and text labels.
+With `"11"` and `"21"` as labels, the style is valid and every feature gets the fallback color. Labels must be all integers or all text. MapLibre refuses the whole style when they are mixed, when one is a decimal number, or when one appears twice. A column that holds `11.0` matches the label `11`. For a column with both numbers and text, use `["to-string", ["get", "class"]]` and text labels.
 
 ### Draw each geometry type in its own layer
 
@@ -144,7 +145,7 @@ This layer gives a legend with two entries:
 - **Do not put the classes in the outline of a colored fill.** When a `fill` or `circle` layer with a color draws the same source layer, the browser takes the line for an outline and ignores its colors. Put the `match` on the fill, or remove the color of the fill.
 - **Do not give each class its own layer.** The legend then shows only the first color. Use one layer with a `match`.
 - **Give every style a `name`.** When no layer has a `match` or a `step`, the first layer with one plain color gives a legend of one entry. The name of the style is its label. Without a name, the reader sees a layer id.
-- **Every branch must exist in the data.** A legend with ten categories over a map in one color is the most common defect in a new catalog. This command counts the rows of every branch and class, and exits with 1 when a label matches none. It also lists the common values that have no branch. Give a branch to each of those that a reader needs, because the map hides them in the fallback color:
+- **Every branch must exist in the data.** A legend with ten categories over a map in one color is the most common defect in a new catalog. This command counts the rows of every branch and class, and exits with 1 when a label matches none, or has another type than the column. It also lists the common values that have no branch. Give a branch to each of those that a reader needs, because the map hides them in the fallback color:
 
 ```bash
 uv run "$SKILL/scripts/style_stats.py" parcels/parcels.parquet --style parcels/styles/default.json
@@ -242,7 +243,13 @@ python3 "$SKILL/scripts/lint_style.py" parcels/
 python3 "$SKILL/scripts/lint_style.py" parcels/ --fix
 ```
 
-It finds source URLs and layers that do not exist, wrong zoom ranges, columns that are not in the tiles, `match` and `step` expressions that MapLibre refuses, missing values in black, paint that nobody can see, circles on vertices, and labels with no fonts. `--fix` repairs the defects that have one right answer. Read the diff, and then run `portolan check --fix`, because the size and the checksum of the file changed.
+It finds source URLs and layers that do not exist, wrong zoom ranges, columns that are not in the tiles, `match` and `step` expressions that MapLibre refuses, missing values in black, paint that nobody can see, circles on vertices, and labels with no fonts. `--fix` repairs the defects that have one right answer, and does not change a color that you chose. When a `match` has a label twice, the first one stays. It reports a layer with an old-style filter, such as `["==", "class", 11]`, and leaves it for you. Read the diff, and then run `portolan check --fix`, because the size and the checksum of the file changed.
+
+To find the collections of an old catalog whose maps say nothing, list the styles with one color for all features:
+
+```bash
+python3 "$SKILL/scripts/lint_style.py" . | grep "all features have the same color"
+```
 
 Then look at the map. The script cannot see a bad palette:
 

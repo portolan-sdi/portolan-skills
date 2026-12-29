@@ -22,7 +22,7 @@ portolan add parcels/ --force-pmtiles
 
 ## Look at the first view
 
-Open the collection at its full extent, which is what a reader sees first. The first tiles must be small, and the data must still look complete. `tylertoo stats` lists the largest tiles. Aim for 500 KiB or less, which is the default limit of tylertoo. portolan-cli runs tippecanoe with no limit, so the first tile of a dense layer can be many megabytes. A tiler that enforces a limit drops or merges features to keep to it, so look for holes too.
+Open the collection at its full extent, which is what a reader sees first. The first tiles must be small, and the data must still look complete. `tylertoo stats` lists the largest tiles. Aim for 500 KiB or less. That is the default limit of `tylertoo tiles`, and `tylertoo pyramid` has no limit unless you set one. portolan-cli runs tippecanoe with no limit, so the first tile of a dense layer can be many megabytes. A tiler that enforces a limit drops or merges features to keep to it, so look for holes too.
 
 Try these in order, and count again after each one:
 
@@ -42,7 +42,7 @@ This example counts addresses in H3 cells at zoom 8 to 11, and draws each addres
 tylertoo pyramid addresses.pmtiles \
     --band "8-11:h3:addresses.parquet:cells" \
     --band "12-14:addresses.parquet:addresses" \
-    --report bands.json
+    --max-compressed-tile-size 500K --report bands.json
 ```
 
 The result has a `cells` layer with a `point_count` column, and an `addresses` layer. The metadata of the archive holds the zoom range of each layer, and `bands.json` holds the same for your records. In the style, color the cells with a `step` on `point_count`, and write one layer for each band.
