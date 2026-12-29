@@ -5,7 +5,7 @@ The plugin has no version number. Each commit on `main` is an update, and
 Claude Code shows the commit as the version. The numbered sections below
 describe the releases that had a version number.
 
-## Unreleased
+## Changes since 0.5.0
 
 ### Added
 
@@ -69,53 +69,14 @@ describe the releases that had a version number.
 - `customize-portolan-browser` describes portolan-browser 03b6b88.
 - The grader report states conformance, content, and coverage separately. The
   overall grade is calculated as before. The schema is
-  `catalog-grader-report/2` (#127).
+  `catalog-grader-report/2` (#127). Tools that read the report must use
+  `conformance.limit` and `conformance.reason` in place of `ceiling.grade` and
+  `ceiling.reason`. Read `complete`, `incomplete_reasons`, and the contents of
+  the former `checked` object under `coverage`.
 - An update job publishes a new `updated` date for each collection that it
   checked, even when nothing changed.
 - The weekly drift check watches only the files that the skills describe, and
   closes its issue after a clean run (#144).
-
-### Removed
-
-- `fix_styles.py`. `lint_style.py` in `portolan-styles` replaces it.
-
-### Fixed
-
-- The bbox filter in `reading-portolan` keeps features that cross the edge of the
-  search window (#117).
-- The fact collector no longer hangs on a large catalog (#100).
-- The grader runs documented code against an independent copy of a local catalog.
-  If the catalog cannot be copied within the disk budget, the grader skips the
-  documented code and reports the reason.
-- Claim checks that use spatial functions or `IS DISTINCT FROM` run, and a check
-  that cannot run does not count as a failure (#147).
-- `report-catalog-issue` stops for a catalog that the registry removed (#88).
-- A converted SLD no longer draws missing values in black (#122).
-- `probe-upstream.sh` reports a missing capability in its exit code and follows
-  redirects.
-- The bootstrap commands for `portolan init` and `portolan metadata init` run
-  without a prompt and in an order that works.
-- Skills no longer link to specification pages that were deleted (#110).
-- `portolan-thumbnails` follows the catalog's publishing method.
-- `git-backed-catalog` preserves the `@AGENTS.md` import outside the organization.
-- `sourcecoop` pushes with portolan-cli 0.8.0 on the first try (#65). The skill
-  sets `PORTOLAN_S3_ENDPOINT` and exports the `source-coop` credentials. It no
-  longer sets `PORTOLAN_PROFILE`, because 0.8.0 ignores `credential_process`.
-  The skill states that `s3://{org}/{product}/` works for every storage region.
-  It warns against a regional bucket URL, and it adds troubleshooting for
-  `InvalidAccessKeyId` and a stall at `169.254.169.254`.
-- The fact collector now reads registry links correctly, resolves relative
-  SQL paths, reuses earlier SQL setup, installs Python dependencies, and
-  gives rashid a separate timeout.
-
-- The weekly drift check passes again (#140). The skills track portolan-cli
-  0.10.0, rashid 0.5.2, source-coop-cli 0.4.1, and the current template,
-  registry, and browser commits. The checker imports rashid as `rashid_core`,
-  the module name since rashid 0.5.0. A pinned rashid that it cannot import
-  is now a finding instead of a skipped check.
-
-### Changed
-
 - `reading-portolan` starts cross-catalog inventories from versioned registry exports and scopes catalog traversal to the question.
 - The plugin and marketplace manifests no longer declare a version. Claude Code
   then treats each commit as an update, so a fix reaches installed copies without
@@ -139,8 +100,48 @@ describe the releases that had a version number.
 
 ### Removed
 
+- `fix_styles.py`. `lint_style.py` in `portolan-styles` replaces it.
 - The ai-tells Vale gate: `.vale.ini`, the `ai-tells` workflow, its script,
   and its pre-commit hook. The portolan-ops lychee pre-commit hook also goes.
+
+### Fixed
+
+- The bbox filter in `reading-portolan` keeps features that cross the edge of the
+  search window (#117).
+- The fact collector no longer hangs on a large catalog (#100).
+- The rights checker finds hosted partitioned and alternate data, including
+  storage addresses that use different URL schemes.
+- The style linter leaves conflicting class colors for the author to resolve.
+- The upstream checker reports incomplete listings and invalid range responses.
+- Raster thumbnails select a stored overview for the frame. Detail frames keep
+  the resolution they need.
+- The grader runs documented code against an independent copy of a local catalog.
+  If the catalog cannot be copied within the disk budget, the grader skips the
+  documented code and reports the reason.
+- Claim checks that use spatial functions or `IS DISTINCT FROM` run, and a check
+  that cannot run does not count as a failure (#147).
+- `report-catalog-issue` stops for a catalog that the registry removed (#88).
+- A converted SLD no longer draws missing values in black (#122).
+- `probe-upstream.sh` reports a missing capability in its exit code and follows
+  redirects.
+- The bootstrap commands for `portolan init` and `portolan metadata init` run
+  without a prompt and in an order that works.
+- Skills no longer link to specification pages that were deleted (#110).
+- `portolan-thumbnails` follows the catalog's publishing method.
+- `git-backed-catalog` preserves the `@AGENTS.md` import outside the organization.
+- The `sourcecoop` skill follows the portolan-cli 0.10.0 push address guidance
+  (#158). Set `PORTOLAN_REMOTE` to `s3://{product}/` and `PORTOLAN_S3_ENDPOINT`
+  to `https://data.source.coop/{org}`. The skill also explains how to check for
+  leftover push backups. The AWS CLI and boto3 continue to use the organization
+  as the bucket, with the endpoint `https://data.source.coop`.
+- The fact collector now reads registry links correctly, resolves relative
+  SQL paths, reuses earlier SQL setup, installs Python dependencies, and
+  gives rashid a separate timeout.
+- The weekly drift check passes again (#140). The skills track portolan-cli
+  0.10.0, rashid 0.5.2, source-coop-cli 0.4.1, and the current template,
+  registry, and browser commits. The checker imports rashid as `rashid_core`,
+  the module name since rashid 0.5.0. A pinned rashid that it cannot import
+  is now a finding instead of a skipped check.
 
 ## 0.5.0 - 2026-10-06
 

@@ -28,6 +28,28 @@ Files between `ops-sync` markers are synced from [portolan-ops](https://github.c
 One canonical home per fact. If a value like a color, URL, or policy line exists in portolan-ops, link to it rather than copying it.
 <!-- ops-sync:end -->
 
+## Local development
+
+Install uv, Git, the GitHub CLI, and Node.js with npm. From the root of a new
+checkout, create a Python environment with the same version and pinned
+dependencies as the [Drift workflow](.github/workflows/drift.yml):
+
+```bash
+uv venv --python 3.12 .venv
+pin() {
+  .venv/bin/python -c 'import sys,tomllib; print(tomllib.load(open("pins.toml","rb"))[sys.argv[1]]["version"])' "$1"
+}
+uv pip install --python .venv/bin/python \
+  "rashid==$(pin rashid)" "duckdb==$(pin duckdb)" -r tests/requirements.txt
+.venv/bin/python -c "import duckdb; duckdb.sql('INSTALL spatial')"
+CI=true .venv/bin/python -m pytest tests -q
+```
+
+These commands need network access for dependencies, the spatial extension, and
+the style validator. The `CI=true` setting fails the suite if a test is skipped.
+Run the three skill checks below as well. The [evaluation guide](evals/README.md)
+covers the separate model evaluation suites.
+
 ## Skills track pinned upstreams
 
 Every skill states facts about other projects, such as portolan-cli, rashid, and the specification. `pins.toml` names the version of each that the skills describe. Three scripts keep the skills in line with it. Run them before you file a change:
