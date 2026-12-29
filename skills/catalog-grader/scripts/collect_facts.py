@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["duckdb>=1.2", "pillow>=10", "pyyaml>=6"]
+# dependencies = ["duckdb==2.0.0", "pillow>=10", "pyyaml>=6"]
 # ///
 """Collect catalog facts and save source documents and images.
 
@@ -17,18 +17,25 @@ import concurrent.futures
 import difflib
 import hashlib
 import io
+import itertools
 import json
 import os
+import random
 import re
+import statistics
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Set by --base-url: the address the local catalog will have.
+BASE_URL = ""
+LOCAL_ROOT = ""
 USER_AGENT = "portolan-catalog-grader/1"
 REGISTRY_EXPORT = "https://raw.githubusercontent.com/portolan-sdi/portolan-registry/main/exports/catalogs.json"
 STRUCTURAL_RELS = {"root", "parent", "child", "item", "self", "collection"}
@@ -38,15 +45,22 @@ BARE_URL_RE = re.compile(r"(?<![(<\[\"'=])\bhttps?://[^\s)<>\]\"'`]+")
 FENCE_RE = re.compile(r"^(\s*)(```+|~~~+)\s*([A-Za-z0-9_+-]*)[^\n]*$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 NUMBER_RE = re.compile(r"(?<![\w.#/-])(\d{1,3}(?:[,  ]\d{3})+|\d+(?:\.\d+)?)(\s?%|\s+[A-Za-z][A-Za-z-]*)?")
+# data.source.coop serves raw bytes. For a document or a folder, a reader needs the source.coop page.
+RAW_PAGE_RE = re.compile(r"https://data\.source\.coop/(?:[^\s?#]*/)?(?:[^\s?#/.]*|[^\s?#/]*\.md)(?:[?#].*)?$", re.IGNORECASE)
 READ_FN_RE = re.compile(
     r"\b(read_parquet|parquet_scan|read_csv|read_csv_auto|read_json|read_json_auto|st_read|parquet_metadata|parquet_file_metadata)\s*\(\s*'([^']+)'",
     re.IGNORECASE,
 )
-# DuckDB also accepts quoted paths in FROM and JOIN.
-SCAN_RE = re.compile(r"\b(FROM|JOIN)\s+'([^']+)'", re.IGNORECASE)
+# DuckDB also accepts quoted paths in FROM and JOIN. `IS DISTINCT FROM 'x'`
+# matches without groups, because it compares a value.
+SCAN_RE = re.compile(r"\bDISTINCT\s+FROM\s+'[^']*'|\b(FROM|JOIN)\s+'([^']+\.[A-Za-z0-9]+)'", re.IGNORECASE)
 SQL_LANGS = {"sql", "duckdb"}
 # Claim queries return rows that disprove the claim.
-CLAIM_SQL_RE = re.compile(r"\b(SELECT|WITH)\b", re.IGNORECASE)
+QUERY_START = r"(?:SELECT\b|WITH\s+(?:RECURSIVE\s+)?\"?\w+\"?\s*(?:\([^)]*\)\s*)?AS\b)"
+# A label can contain "select" or "with", so look first at the start of a line
+# and after a colon.
+CLAIM_SQL_RES = [re.compile(rf"{before}({QUERY_START}.*)", re.I | re.S | re.M) for before in (r"(?:^|:)\s*", r"(?<![\w-])")]
+SPATIAL_RE = re.compile(r"\bST_\w+\s*\(", re.IGNORECASE)
 
 
 # ------------------------------------------------------------------ fetching
@@ -65,7 +79,22 @@ def is_url(ref: str) -> bool:
     return ref.startswith(("http://", "https://"))
 
 
+def to_local(url: str) -> str:
+    """Map a URL under --base-url to the local file that will be published there."""
+    if not BASE_URL or not (url + "/").startswith(BASE_URL):
+        return url
+    path = urllib.parse.unquote(url[len(BASE_URL) :].split("#", 1)[0].split("?", 1)[0])
+    local = os.path.normpath(os.path.join(LOCAL_ROOT, path))
+    return local if local == LOCAL_ROOT or local.startswith(LOCAL_ROOT + os.sep) else url
+
+
+def localize(code: str) -> str:
+    """Point code at the local files behind --base-url."""
+    return code.replace(BASE_URL, LOCAL_ROOT + "/") if BASE_URL else code
+
+
 def resolve(base: str, href: str) -> str:
+    href = to_local(href)
     if is_url(href) or href.startswith(("s3://", "gs://", "mailto:")):
         return href
     if is_url(base):
@@ -92,13 +121,20 @@ def fetch(ref: str, timeout: float = 30, limit: int | None = None) -> Fetched:
         return Fetched(False, None, error=f"{type(exc).__name__}: {exc}")
 
 
-def fetch_head_bytes(ref: str, n: int, timeout: float = 30) -> Fetched:
-    """Fetch the first n bytes; use a range request for URLs."""
+def fetch_range(ref: str, start: int, n: int, timeout: float = 30) -> Fetched:
+    """Fetch n bytes from an offset; use a range request for URLs."""
     if not is_url(ref):
-        return fetch(ref, timeout, limit=n)
-    req = urllib.request.Request(ref, headers={"User-Agent": USER_AGENT, "Range": f"bytes=0-{n - 1}"})
+        try:
+            with open(ref, "rb") as f:
+                f.seek(start)
+                return Fetched(True, 200, f.read(n), final=ref)
+        except (OSError, ValueError, OverflowError) as exc:
+            return Fetched(False, None, error=str(exc))
+    req = urllib.request.Request(ref, headers={"User-Agent": USER_AGENT, "Range": f"bytes={start}-{start + n - 1}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if start and resp.status != 206:
+                return Fetched(False, resp.status, error="the server ignored the range request")
             return Fetched(True, resp.status, resp.read(n), final=resp.geturl())
     except urllib.error.HTTPError as exc:
         return Fetched(False, exc.code, error=f"HTTP {exc.code}")
@@ -122,6 +158,33 @@ def pmtiles_header(data: bytes) -> dict | None:
         "center_zoom": data[118],
         "addressed_tiles": struct.unpack("<Q", data[72:80])[0],
     }
+
+
+MAX_TILE_METADATA = 20_000_000
+
+
+def pmtiles_layers(ref: str, header: bytes, timeout: float) -> dict:
+    """Read the vector layers and their fields from the archive's metadata block."""
+    import struct
+    import zlib
+
+    offset, length = struct.unpack("<QQ", header[24:40])
+    compression = header[97]
+    if compression not in (1, 2):
+        return {"error": f"metadata compression {compression} is not supported"}
+    if length > MAX_TILE_METADATA:
+        return {"error": f"metadata block of {length} bytes is over the limit"}
+    got = fetch_range(ref, offset, length, timeout)
+    if not got.ok:
+        return {"error": got.error}
+    try:
+        raw = got.data
+        if compression == 2:
+            raw = zlib.decompressobj(31).decompress(raw, MAX_TILE_METADATA)
+        layers = json.loads(raw).get("vector_layers") or []
+        return {"layers": {layer["id"]: sorted(layer.get("fields") or {}) for layer in layers}}
+    except (ValueError, zlib.error, KeyError, TypeError, AttributeError) as exc:
+        return {"error": f"unreadable metadata: {exc}"}
 
 
 def full_extent_zoom(bbox: list[float], width: int = 1024, height: int = 768) -> int | None:
@@ -150,6 +213,8 @@ def probe(ref: str, timeout: float = 20) -> dict:
         return {"target": ref, "ok": None, "status": None, "note": "mailto, not checked"}
     if ref.startswith(("s3://", "gs://")):
         return {"target": ref, "ok": None, "status": None, "note": "bucket URL, not checked"}
+    if BASE_URL and (ref + "/").startswith(BASE_URL.replace("//data.source.coop/", "//source.coop/")):
+        return {"target": ref, "ok": None, "status": None, "note": "page of the unpublished catalog, not checked"}
     if not is_url(ref):
         exists = Path(ref).exists()
         return {"target": ref, "ok": exists, "status": 200 if exists else 404}
@@ -245,6 +310,14 @@ def parse_markdown(text: str) -> dict:
         "bare_urls": bare,
         "words": len(re.findall(r"\b\w+\b", stripped)),
     }
+
+
+def claim_sql(comment: str) -> str | None:
+    """Return the query in a claim check comment, without its label."""
+    for pattern in CLAIM_SQL_RES:
+        if m := pattern.search(comment):
+            return m.group(1)
+    return None
 
 
 def numeric_claims(prose: list[tuple[int, str]], limit: int = 60) -> list[dict]:
@@ -356,6 +429,13 @@ def unfiltered_vertex_circles(layers: list) -> list[str]:
     ]
 
 
+def plain_column(expr) -> str | None:
+    """Return the column when an expression only reads it, and does not change its value."""
+    while isinstance(expr, list) and len(expr) >= 2 and expr[0] in ("to-number", "number", "to-string", "string", "coalesce"):
+        expr = expr[1]
+    return expr[1] if isinstance(expr, list) and len(expr) == 2 and expr[0] == "get" and isinstance(expr[1], str) else None
+
+
 def style_facts(style: dict) -> dict:
     layers = style.get("layers") or []
     exprs: list = []
@@ -365,7 +445,8 @@ def style_facts(style: dict) -> dict:
     for e in exprs:
         col = get_column(e[1]) if e[0] == "match" else get_column(e)
         driven.append({"op": e[0], "column": col})
-        if e[0] == "match" and col and len(e) > 3:
+        col = plain_column(e[1]) if e[0] == "match" else None
+        if col and len(e) > 3:
             labels: list = []
             for lab in e[2:-1:2]:
                 labels.extend(lab if isinstance(lab, list) else [lab])
@@ -373,6 +454,12 @@ def style_facts(style: dict) -> dict:
             for lab in labels:
                 if lab not in match_labels[col]:
                     match_labels[col].append(lab)
+    steps: list[dict] = []
+    for e in exprs:
+        col = plain_column(e[1]) if e[0] == "step" and len(e) > 4 else None
+        breaks = e[3::2]
+        if col and all(isinstance(b, (int, float)) for b in breaks) and {"column": col, "breaks": breaks} not in steps:
+            steps.append({"column": col, "breaks": breaks})
     colors: list[str] = []
     for layer in layers:
         for key, val in (layer.get("paint") or {}).items():
@@ -385,6 +472,7 @@ def style_facts(style: dict) -> dict:
         "layer_types": sorted({layer.get("type") for layer in layers if layer.get("type")}),
         "data_driven": driven,
         "match_labels": match_labels,
+        "steps": steps,
         "literal_colors": sorted(set(colors)),
         "unfiltered_vertex_circles": unfiltered_vertex_circles(layers),
     }
@@ -406,6 +494,10 @@ def show(v):
 
 try:
     con = duckdb.connect()
+    # The progress bar goes to stdout, where it hides the result.
+    con.execute("SET enable_progress_bar = false")
+    if job["spatial"]:
+        con.execute("INSTALL spatial; LOAD spatial")
     if job["search_path"]:
         con.execute("SET file_search_path = '" + job["search_path"].replace("'", "''") + "'")
     res = None
@@ -441,19 +533,30 @@ IMPORT_PACKAGES = {
 
 
 def work_dir(doc_ref: str, local_root: str | None) -> str:
-    """Create a scratch directory with links to local catalog files."""
+    """Create a scratch directory with links to local catalog files.
+
+    The directories above it are copied as links too, so `../` works.
+    """
     import tempfile
 
     base = OUT_DIR / "work"
     base.mkdir(parents=True, exist_ok=True)
     path = tempfile.mkdtemp(dir=base)
-    if local_root:
-        src = os.path.dirname(doc_ref)
-        for name in os.listdir(src):
+    if not local_root:
+        return path
+    source = local_root
+    steps = Path(os.path.relpath(os.path.dirname(doc_ref), local_root)).parts
+    for step in [*steps, None]:
+        for name in os.listdir(source):
+            if name == step:
+                continue
             try:
-                os.symlink(os.path.join(src, name), os.path.join(path, name))
+                os.symlink(os.path.join(source, name), os.path.join(path, name))
             except OSError:
                 pass
+        if step:
+            source, path = os.path.join(source, step), os.path.join(path, step)
+            os.mkdir(path)
     return path
 
 
@@ -467,10 +570,12 @@ def prepare_sql(code: str, doc_ref: str) -> tuple[str, list[str]]:
     """Resolve and record relative SQL paths against a published document URL."""
     rewritten: list[str] = []
     if not is_url(doc_ref):
-        return code, rewritten
+        return localize(code), rewritten
 
     def fix(m: re.Match) -> str:
         path = m.group(2)
+        if path is None:
+            return m.group(0)
         if is_url(path) or path.startswith(("s3://", "gs://", "/")):
             return m.group(0)
         absolute = urllib.parse.urljoin(doc_ref, path)
@@ -480,17 +585,17 @@ def prepare_sql(code: str, doc_ref: str) -> tuple[str, list[str]]:
     return SCAN_RE.sub(fix, READ_FN_RE.sub(fix, code)), rewritten
 
 
-def run_sql(code: str, doc_ref: str, local_root: str | None, timeout: int, max_rows: int = 5) -> dict:
+def run_sql(code: str, doc_ref: str, local_root: str | None, timeout: int, max_rows: int = 5, spatial: bool = False) -> dict:
     sql, rewritten = prepare_sql(code, doc_ref)
     cwd = work_dir(doc_ref, local_root)
-    job = {"sql": sql, "search_path": cwd if local_root else "", "max_rows": max_rows}
+    job = {"sql": sql, "search_path": cwd if local_root else "", "max_rows": max_rows, "spatial": spatial}
     try:
         proc = subprocess.run(
             [sys.executable, "-I", "-c", QUERY_RUNNER],
             input=json.dumps(job), capture_output=True, text=True, timeout=timeout, cwd=cwd,
         )
-        lines = proc.stdout.strip().splitlines()
-        out = json.loads(lines[-1]) if lines else {"ok": False, "error": proc.stderr.strip()[-600:]}
+        out = next((json.loads(line) for line in reversed(proc.stdout.splitlines()) if line.startswith('{"ok"')), None)
+        out = out or {"ok": False, "error": proc.stderr.strip()[-600:] or "query runner returned no result"}
     except subprocess.TimeoutExpired:
         out = {"ok": False, "error": f"timed out after {timeout}s"}
     except ValueError:
@@ -547,7 +652,7 @@ def run_program(argv: list[str], cwd: str, timeout: int, extra_env: dict | None 
 def run_python(code: str, doc_ref: str, local_root: str | None, timeout: int) -> dict:
     from shutil import which
 
-    code, dropped = strip_magics(code)
+    code, dropped = strip_magics(localize(code))
     packages = python_packages(code)
     cwd = work_dir(doc_ref, local_root)
     script = os.path.join(cwd, "_block.py")
@@ -591,6 +696,7 @@ class Crawl:
     errors: list[dict] = field(default_factory=list)
     link_targets: dict[str, list[str]] = field(default_factory=dict)
     saved: set[str] = field(default_factory=set)
+    collections: list[tuple[dict, dict, str]] = field(default_factory=list)
 
     def note_link(self, target: str, where: str) -> None:
         self.link_targets.setdefault(target, [])
@@ -617,6 +723,37 @@ def node_rel_path(root: str, ref: str) -> str:
     return os.path.dirname(rel)
 
 
+UNIT_RE = re.compile(r"\bunits?\b|\bno[- ]?data\b", re.IGNORECASE)
+COUNT_NAME_RE = re.compile(r"\b(n|rows?|counts?|features|records)\b|count|(^|_)(n|rows)($|_)", re.IGNORECASE)
+
+
+def identical_totals(result: dict) -> list[str]:
+    """Name the numeric columns that repeat one value while a count changes."""
+    rows = result.get("rows") or []
+    if len(rows) < 3:
+        return []
+    columns = {name: [number(v) for v in values] for name, values in zip(result.get("columns") or [], zip(*rows))}
+    counted = {name for name, values in columns.items() if COUNT_NAME_RE.search(name) and None not in values and len(set(values)) > 1}
+    if not counted:
+        return []
+    return [name for name, values in columns.items() if name not in counted and None not in values and values[0] and len(set(values)) == 1]
+
+
+def thin_docs(nodes: list[dict]) -> list[dict]:
+    """Find collection docs under a third of the median length of their siblings."""
+    groups: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    for n in nodes:
+        for kind in ("README.md", "AGENTS.md"):
+            if n.get("type") == "Collection" and (n.get(kind) or {}).get("saved"):
+                groups.setdefault((n["path"].rpartition("/")[0], kind), []).append((n["path"], n[kind]["words"]))
+    out = []
+    for (_, kind), docs in groups.items():
+        median = statistics.median(words for _, words in docs)
+        if len(docs) >= 3:
+            out += [{"node": path, "doc": kind, "words": words, "sibling_median": median} for path, words in docs if words * 3 < median]
+    return out
+
+
 def collect_doc(crawl: Crawl, node: dict, ref: str, kind: str, key: str) -> dict:
     got = fetch(ref, crawl.timeout)
     doc: dict = {"href": ref, "fetched": got.ok, "status": got.status}
@@ -635,13 +772,9 @@ def collect_doc(crawl: Crawl, node: dict, ref: str, kind: str, key: str) -> dict
         {"lang": b.lang or "(none)", "line": b.line, "lines": b.code.count("\n") + 1, "followed_by": b.after[:200]}
         for b in md["blocks"]
     ]
+    doc["unit_lines"] = [{"line": n, "text": line.strip()[:300]} for n, line in md["prose"] if UNIT_RE.search(line)][:30]
     doc["_blocks"] = md["blocks"]
-    doc["_claim_checks"] = [
-        {"line": c["line"], "sql": c["text"][m.start() :]}
-        for c in md["comments"]
-        for m in [CLAIM_SQL_RE.search(c["text"])]
-        if m
-    ]
+    doc["_claim_checks"] = [{"line": c["line"], "sql": sql} for c in md["comments"] if (sql := claim_sql(c["text"]))]
     doc["links"] = []
     for link in md["links"] + [{"text": "(image)", "href": h} for h in md["images"]]:
         href = link["href"]
@@ -699,8 +832,13 @@ def crawl_node(crawl: Crawl, ref: str, depth: int = 0) -> None:
         link = link or next((l for l in links if l.get("rel") == rel), None)
         node[kind] = collect_doc(crawl, node, resolve(ref, link["href"]), kind, rel) if link else None
 
+    present = {l.get("rel") for l in links if l.get("rel") != "alternate" or l.get("type") == "text/html"}
+    node["navigation_links_missing"] = [rel for rel in ("alternate", "vcs", "issues", "about") if rel not in present]
+    prose = [h for _, h in MD_LINK_RE.findall(obj.get("description") or "")]
+    prose += [l["href"] for l in (node["README.md"] or {}).get("links", [])]
+    node["raw_host_links"] = sorted({h for h in prose if RAW_PAGE_RE.match(h)})[:20]
     if obj.get("type") == "Collection":
-        collection_facts(crawl, node, obj, ref)
+        crawl.collections.append((node, obj, ref))
     crawl.nodes.append(node)
 
     for l in links:
@@ -734,6 +872,7 @@ def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
         if got.ok:
             ext = os.path.splitext(urllib.parse.urlparse(target).path)[1] or ".img"
             thumb["saved"] = crawl.save(f"thumbnails/{slug(node['path'])}{ext}", got.data)
+            thumb["sha256"] = hashlib.sha256(got.data).hexdigest()
             thumb.update(image_facts(got.data))
         else:
             thumb["error"] = got.error
@@ -742,6 +881,7 @@ def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
         node["thumbnail"] = None
 
     styles = []
+    parsed_styles: list[tuple[str, str, dict]] = []
     for k, a in assets.items():
         roles = a.get("roles") or []
         if "style" not in roles:
@@ -753,77 +893,346 @@ def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
             entry["error"] = err
         else:
             entry.update(style_facts(style_obj))
+            parsed_styles.append((k, target, style_obj))
         styles.append(entry)
     node["styles"] = styles
+
+    seen_tiles: dict[str, dict] = {}
+
+    def archive(target: str) -> dict:
+        if target not in seen_tiles:
+            got = fetch_range(target, 0, 127, crawl.timeout)
+            header = pmtiles_header(got.data) if got.ok else None
+            entry = {"fetched": got.ok, "error": got.error if not got.ok else (None if header else "not a PMTiles v3 header"), "header": header}
+            if header and header["tile_type"] == "mvt":
+                entry["vector"] = pmtiles_layers(target, got.data, crawl.timeout)
+            seen_tiles[target] = entry
+        return seen_tiles[target]
 
     # Check tile availability at full extent.
     pm = next((l for l in obj.get("links") or [] if l.get("rel") == "pmtiles" and l.get("href")), None)
     if pm:
         target = resolve(ref, pm["href"])
-        got = fetch_head_bytes(target, 127, crawl.timeout)
-        header = pmtiles_header(got.data) if got.ok else None
+        tiles = archive(target)
+        header = tiles["header"]
         bbox = ((obj.get("extent") or {}).get("spatial") or {}).get("bbox") or [[]]
         fit = full_extent_zoom(bbox[0])
         node["pmtiles"] = {
             "href": target,
-            "fetched": got.ok,
-            "error": got.error if not got.ok else (None if header else "not a PMTiles v3 header"),
-            "header": header,
+            **tiles,
             "full_extent_zoom": fit,
             "starts_above_full_extent": bool(header and fit is not None and header["min_zoom"] > fit),
         }
     else:
         node["pmtiles"] = None
 
-    data = data_source(obj, ref)
+    sources = data_sources(obj, ref)
+    data = sources[0] if sources else None
     node["data_source"] = data
+    columns = {source: source_columns(crawl, source, ref) for source in sources}
+    geo = {source: geometry_facts(crawl, source, ref) for source in sources}
     if data:
-        res = query_value(f"SELECT sum(num_rows) AS n FROM parquet_file_metadata({sql_str(data)})", crawl.local_root, crawl.timeout, ref)
-        node["parquet_row_count"] = int(res["rows"][0][0]) if res.get("ok") and res.get("rows") and res["rows"][0][0] not in ("None", None) else None
+        node.update(parquet_rows(crawl, data, ref))
+        node["legend_checks"] = legend_checks(crawl, styles, columns, ref)
+    geometry_types = [t for g in geo.values() for t in g.get("geometry_types", [])]
+    known = {c["name"] for c in cols if c.get("name")}.union(*(c.get("columns", {}) for c in columns.values()))
+    node["style_checks"] = [
+        {"style": key, **found} for key, target, style in parsed_styles for found in style_checks(style, target, archive, known, geometry_types)
+    ]
+    main = next((source for source, g in geo.items() if g.get("column")), None)
+    node["robust_extent"] = robust_extent(crawl, obj, main, columns[main].get("columns", {}), geo[main], ref) if main else None
+    if not main and (unread := next((g["error"] for g in geo.values() if g.get("error")), None)):
+        node["robust_extent"] = {"not_checked": f"a data file could not be read: {unread}"}
+    mirror = next((resolve(ref, a["href"]) for a in assets.values() if "collection-mirror" in (a.get("roles") or []) and a.get("href")), None)
+    node["items"] = item_facts(crawl, node, mirror, ref)
+    node["plausibility"] = plausibility(crawl, obj, mirror, ref)
+    node["declared_units"] = declared_units(obj)
+
+
+def parquet_rows(crawl: Crawl, source: str, ref: str) -> dict:
+    res = query_value(f"SELECT sum(num_rows) AS n FROM parquet_file_metadata({sql_str(source)})", crawl.local_root, crawl.timeout, ref)
+    count = res["rows"][0][0] if res.get("ok") and res.get("rows") else None
+    out: dict = {"parquet_row_count": int(count) if count not in (None, "None") else None}
+    if not res.get("ok"):
+        out["parquet_row_count_error"] = res.get("error")
+    return out
+
+
+def geometry_facts(crawl: Crawl, source: str, ref: str) -> dict:
+    """Read the main geometry column, its types, and its CRS from GeoParquet metadata."""
+    q = f"""
+        WITH g AS (SELECT decode(value)::JSON AS j FROM parquet_kv_metadata({sql_str(source)}) WHERE decode(key) = 'geo' LIMIT 1),
+             c AS (SELECT j->>'primary_column' AS name, json_extract(j->'columns', j->>'primary_column') AS col FROM g)
+        SELECT name, col->>'$.geometry_types', coalesce(json_type(col, '$.crs'), 'ABSENT'), (col->>'$.crs.id.authority') || ':' || (col->>'$.crs.id.code') FROM c
+    """
+    res = query_value(q, crawl.local_root, crawl.timeout, ref)
+    if not res.get("ok"):
+        return {"error": res.get("error")}
+    if not res.get("rows") or res["rows"][0][0] == "None":
+        return {}
+    name, types, crs_kind, crs = res["rows"][0]
+    try:
+        kinds = json.loads(types)
+    except ValueError:
+        kinds = None
+    # GeoParquet reads a missing `crs` as longitude and latitude.
+    return {"column": name, "geometry_types": kinds or [], "crs": "OGC:CRS84" if crs_kind == "ABSENT" else (None if crs == "None" else crs)}
+
+
+# What each layer type can draw. Symbol, circle, and heatmap layers accept any geometry.
+DRAWABLE = {"fill": ("Polygon",), "fill-extrusion": ("Polygon",), "line": ("LineString", "Polygon")}
+
+
+def read_properties(node, found: set[str]) -> None:
+    """Collect the properties that `get` and `has` read from the feature."""
+    if isinstance(node, dict):
+        node = list(node.values())
+    elif isinstance(node, list) and node[:1] == ["literal"]:
+        return
+    elif isinstance(node, list) and len(node) == 2 and node[0] in ("get", "has") and isinstance(node[1], str):
+        found.add(node[1])
+        return
+    if isinstance(node, list):
+        for child in node:
+            read_properties(child, found)
+
+
+def style_checks(style: dict, style_ref: str, archive, columns: set[str], geometry_types: list[str]) -> list[dict]:
+    """Find style layers that the tiles cannot serve."""
+    out: list[dict] = []
+    layers = style.get("layers") or []
+    for name, source in (style.get("sources") or {}).items():
+        url = str(source.get("url") or "") if isinstance(source, dict) else ""
+        if not url.startswith("pmtiles://"):
+            continue
+        used = [layer for layer in layers if layer.get("source") == name]
+        ids = [layer.get("id") for layer in used]
+        target = resolve(style_ref, url.removeprefix("pmtiles://"))
+        tiles = archive(target)
+        if not tiles["header"]:
+            out.append({"check": "tiles-unreadable", "layers": ids, "detail": f"{target}: {tiles['error']}"})
+            continue
+        top = tiles["header"]["max_zoom"]
+        if isinstance(source.get("maxzoom"), (int, float)) and source["maxzoom"] > top:
+            out.append({"check": "maxzoom-above-archive", "layers": ids, "detail": f"source {name} declares maxzoom {source['maxzoom']}, the archive stops at {top}"})
+        fields = (tiles.get("vector") or {}).get("layers")
+        if fields is None:
+            continue
+        for layer in used:
+            wanted = layer.get("source-layer")
+            if wanted not in fields:
+                out.append({"check": "source-layer-missing", "layers": [layer.get("id")], "detail": f"{wanted!r} is not one of {sorted(fields)[:20]}"})
+                continue
+            read: set[str] = set()
+            read_properties([layer.get("filter"), layer.get("paint"), layer.get("layout")], read)
+            # Some tools leave the field list empty. Then only the data can answer.
+            for prop in sorted(read - set(fields[wanted] or columns or read)):
+                out.append({"check": "field-missing", "layers": [layer.get("id")], "field": prop, "in_table_columns": prop in columns, "detail": f"the tiles have no field {prop!r}"})
+            can_draw = DRAWABLE.get(layer.get("type"))
+            if can_draw and geometry_types and not any(kind in t or "Collection" in t for t in geometry_types for kind in can_draw):
+                out.append({"check": "geometry-not-drawable", "layers": [layer.get("id")], "detail": f"a {layer['type']} layer cannot draw {sorted(set(geometry_types))}"})
+    return out
+
+
+def plausibility(crawl: Crawl, obj: dict, mirror: str | None, ref: str) -> dict:
+    """Report metadata values that are valid but unlikely."""
+    extent = obj.get("extent") or {}
+    box = ((extent.get("spatial") or {}).get("bbox") or [[]])[0]
+    half = len(box) // 2
+    starts = [str(i[0]) for i in (extent.get("temporal") or {}).get("interval") or [] if i and i[0]]
+    early = [d for d in starts if (year := re.match(r"-?\d{4,}", d)) and int(year.group(0)) < 1800]
+    out: dict = {"world_bbox": [*box[:2], *box[half : half + 2]] == [-180, -90, 180, 90], "temporal_start_before_1800": early[0] if early else None}
+    if early and mirror:
+        names = source_columns(crawl, mirror, ref).get("columns", {})
+        dates = [f"TRY_CAST({c} AS TIMESTAMP)" for c in ("start_datetime", "datetime") if c in names]
+        if dates and "id" in names:
+            q = f"SELECT id FROM read_parquet({sql_str(mirror)}) WHERE coalesce({', '.join(dates)}) < TIMESTAMP '1800-01-01' ORDER BY id LIMIT 20"
+            res = query_value(q, crawl.local_root, crawl.timeout, ref)
+            out["items_before_1800"] = [row[0] for row in res["rows"]] if res.get("ok") else {"error": res.get("error")}
+    gsd = (obj.get("summaries") or {}).get("gsd")
+    values = [gsd.get("minimum"), gsd.get("maximum")] if isinstance(gsd, dict) else gsd if isinstance(gsd, list) else []
+    values = [v for v in values if isinstance(v, (int, float)) and v > 0]
+    out["gsd_span"] = round(max(values) / min(values), 1) if values else None
+    return out
+
+
+SAMPLE_ABOVE = 5_000_000
+
+
+def robust_extent(crawl: Crawl, obj: dict, source: str, columns: dict, geo: dict, ref: str) -> dict:
+    """Compare the declared bbox with the box that holds most feature centers."""
+    if not geo.get("crs"):
+        return {"not_checked": "the data does not name its CRS"}
+    bbox_type = columns.get("bbox", "")
+    if all(f"{k} " in bbox_type for k in ("xmin", "ymin", "xmax", "ymax")):
+        x, y = "(bbox.xmin + bbox.xmax) / 2", "(bbox.ymin + bbox.ymax) / 2"
+    else:
+        x, y = (f"{f}(ST_Centroid({sql_name(geo['column'])}))" for f in ("ST_X", "ST_Y"))
+    rows = parquet_rows(crawl, source, ref)["parquet_row_count"]
+    percent = min(100.0, 100 * SAMPLE_ABOVE / rows) if rows else 100.0
+    sample = f" TABLESAMPLE system({percent:.4f}%)" if percent < 100 else ""
+    q = f"""
+        WITH c AS (SELECT * FROM (SELECT {x} AS x, {y} AS y FROM read_parquet({sql_str(source)}){sample}) WHERE isfinite(x) AND isfinite(y)),
+             q AS (SELECT quantile_cont(x, [0.01, 0.99]) AS qx, quantile_cont(y, [0.01, 0.99]) AS qy FROM c),
+             b AS (SELECT qx[1] AS x1, qy[1] AS y1, qx[2] AS x2, qy[2] AS y2 FROM q)
+        SELECT count(*), any_value(x1), any_value(y1), any_value(x2), any_value(y2),
+               count(*) FILTER (x < 2 * x1 - x2 OR x > 2 * x2 - x1 OR y < 2 * y1 - y2 OR y > 2 * y2 - y1)
+        FROM c, b
+    """
+    res = run_sql(q, ref, crawl.local_root, crawl.timeout, spatial=True)
+    if not res.get("ok"):
+        return {"error": res.get("error")}
+    count, *corners, far = res["rows"][0]
+    out: dict = {"source": source, "features": int(count), "sampled": bool(sample)}
+    if int(count) < 20:
+        return {**out, "not_checked": "fewer than 20 features"}
+    box = [float(c) for c in corners]
+    if geo["crs"] not in ("OGC:CRS84", "EPSG:4326"):
+        points = " UNION ALL ".join(
+            f"SELECT ST_Transform(ST_Point({cx}, {cy}), {sql_str(geo['crs'])}, 'OGC:CRS84', always_xy := true) AS p" for cx in box[::2] for cy in box[1::2]
+        )
+        res = run_sql(f"SELECT min(ST_X(p)), min(ST_Y(p)), max(ST_X(p)), max(ST_Y(p)) FROM ({points})", ref, crawl.local_root, crawl.timeout, spatial=True)
         if not res.get("ok"):
-            node["parquet_row_count_error"] = res.get("error")
-        node["legend_checks"] = legend_checks(crawl, styles, data, ref)
+            return {**out, "error": res.get("error")}
+        box = [float(c) for c in res["rows"][0]]
+    out["box"] = [round(c, 6) for c in box]
+    out["features_far_outside"] = int(far)
+    stated = (((obj.get("extent") or {}).get("spatial") or {}).get("bbox") or [[]])[0]
+    half = len(stated) // 2
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    if half >= 2 and area > 0:
+        width = stated[half] - stated[0]
+        out["declared_to_robust_area"] = round((width if width >= 0 else width + 360) * (stated[half + 1] - stated[1]) / area, 1)
+    return out
+
+
+def item_facts(crawl: Crawl, node: dict, mirror: str | None, ref: str) -> dict | None:
+    """Compare the item links with the rows of items.parquet."""
+    links = node["item_link_count"]
+    if not links and not mirror:
+        return None
+    out: dict = {"item_links": links, "mirror": mirror, "mirror_rows": None, "agree": None}
+    if mirror:
+        rows = parquet_rows(crawl, mirror, ref)
+        out["mirror_rows"] = rows["parquet_row_count"]
+        if rows.get("parquet_row_count_error"):
+            out["error"] = rows["parquet_row_count_error"]
+        elif node["child_count"]:
+            out["not_checked"] = "the items are in child catalogs"
+        else:
+            out["agree"] = rows["parquet_row_count"] == links
+    return out
+
+
+def declared_units(obj: dict) -> list[dict]:
+    """List the units and nodata values that columns and bands declare."""
+    out = [{"name": c.get("name"), "unit": c["unit"]} for c in obj.get("table:columns") or [] if c.get("unit")]
+    for holder in [obj, *(obj.get("assets") or {}).values(), *(obj.get("item_assets") or {}).values()]:
+        for n, band in [*enumerate(holder.get("bands") or []), *enumerate(holder.get("raster:bands") or [])]:
+            entry = {"name": band.get("name") or f"band {n + 1}", **{k: band[k] for k in ("unit", "nodata") if band.get(k) is not None}}
+            if len(entry) > 1 and entry not in out:
+                out.append(entry)
+    return out[:50]
 
 
 def sql_str(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def data_source(obj: dict, ref: str) -> str | None:
+def data_sources(obj: dict, ref: str) -> list[str]:
+    """Return the partition glob and every Parquet data asset, main source first."""
+    out: list[str] = []
     glob = obj.get("partition:glob")
     if glob and (is_url(glob) or not is_url(ref)):
-        return glob if is_url(glob) else resolve(ref, glob)
+        out.append(resolve(ref, glob))
     for a in (obj.get("assets") or {}).values():
-        roles = a.get("roles") or []
-        if "data" in roles and "parquet" in str(a.get("type", "")) and a.get("href"):
-            return resolve(ref, a["href"])
-    return None
+        if "data" in (a.get("roles") or []) and "parquet" in str(a.get("type", "")) and a.get("href"):
+            out.append(resolve(ref, a["href"]))
+    return list(dict.fromkeys(out))
 
 
-def legend_checks(crawl: Crawl, styles: list[dict], data: str, ref: str) -> list[dict]:
-    """Compare style labels with column values."""
+def source_columns(crawl: Crawl, source: str, ref: str) -> dict:
+    """Return {"columns": {name: type}} or {"error": ...} for one Parquet source."""
+    q = f"SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_parquet({sql_str(source)}))"
+    res = run_sql(q, ref, crawl.local_root, crawl.timeout, max_rows=20000)
+    return {"columns": dict(res["rows"])} if res.get("ok") else {"error": res.get("error")}
+
+
+def legend_checks(crawl: Crawl, styles: list[dict], sources: dict[str, dict], ref: str) -> list[dict]:
+    """Compare the values that styles color with the values in the data."""
     out: list[dict] = []
     for style in styles:
-        for col, labels in (style.get("match_labels") or {}).items():
-            entry = {"style": style["key"], "column": col, "labels": labels[:100]}
-            q = (
-                f'SELECT CAST("{col}" AS VARCHAR) AS v, count(*) AS n FROM read_parquet({sql_str(data)}) '
-                f'GROUP BY 1 ORDER BY 2 DESC LIMIT 200'
-            )
-            res = query_value(q, crawl.local_root, crawl.timeout, ref)
-            if not res.get("ok"):
-                entry["error"] = res.get("error")
-                out.append(entry)
-                continue
-            values = {r[0]: int(r[1]) for r in res.get("rows", [])}
-            label_strs = {str(lab) for lab in labels}
-            entry["labels_absent_from_data"] = [lab for lab in labels if str(lab) not in values][:50]
-            entry["top_values_without_label"] = [
-                {"value": v, "rows": n} for v, n in values.items() if v not in label_strs
-            ][:20]
-            entry["distinct_values_seen"] = len(values)
+        wanted = [("match", col, labels) for col, labels in (style.get("match_labels") or {}).items()]
+        wanted += [("step", s["column"], s["breaks"]) for s in style.get("steps") or []]
+        for op, col, stops in wanted:
+            entry: dict = {"style": style["key"], "op": op, "column": col}
+            entry["labels" if op == "match" else "breaks"] = stops[:100]
+            source = next((s for s, got in sources.items() if col in got.get("columns", {})), None)
+            if source is None:
+                errors = [got["error"] for got in sources.values() if got.get("error")]
+                entry["not_checked"] = f"a data file could not be read: {errors[0]}" if errors else "no Parquet data asset has this column"
+            else:
+                entry["data"] = source
+                check = match_check if op == "match" else step_check
+                entry.update(check(crawl, col, stops, source, ref))
             out.append(entry)
     return out
+
+
+def sql_name(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def match_check(crawl: Crawl, col: str, labels: list, source: str, ref: str) -> dict:
+    """Find labels with no rows, and rows with no label."""
+    texts = [lab for lab in labels if isinstance(lab, str)]
+    numbers = [lab for lab in labels if isinstance(lab, (int, float)) and not isinstance(lab, bool)]
+    tests = []
+    if texts:
+        tests.append(f"CAST({sql_name(col)} AS VARCHAR) IN ({', '.join(map(sql_str, texts))})")
+    if numbers:
+        tests.append(f"TRY_CAST({sql_name(col)} AS DOUBLE) IN ({', '.join(map(str, numbers))})")
+    q = (
+        f"SELECT CAST({sql_name(col)} AS VARCHAR), coalesce({' OR '.join(tests) or 'false'}, false) AS labelled, count(*) AS n, "
+        f"sum(CASE WHEN labelled THEN 0 ELSE count(*) END) OVER (), sum(count(*)) OVER () "
+        f"FROM read_parquet({sql_str(source)}) WHERE {sql_name(col)} IS NOT NULL GROUP BY 1, 2 ORDER BY labelled DESC, n DESC LIMIT 200"
+    )
+    res = query_value(q, crawl.local_root, crawl.timeout, ref)
+    if not res.get("ok"):
+        return {"error": res.get("error")}
+    rows = res.get("rows", [])
+    labelled = {r[0] for r in rows if r[1] == "True"}
+    numeric = {number(v) for v in labelled}
+    fallback, total = (int(rows[0][3]), int(rows[0][4])) if rows else (0, 0)
+    return {
+        "labels_absent_from_data": [lab for lab in labels if (lab[:200] not in {v[:200] for v in labelled} if isinstance(lab, str) else float(lab) not in numeric)][:50],
+        "values_on_fallback": [{"value": r[0], "rows": int(r[2])} for r in rows if r[1] != "True"][:20],
+        "fallback_rows": fallback,
+        "rows_with_value": total,
+    }
+
+
+def number(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def step_check(crawl: Crawl, col: str, breaks: list, source: str, ref: str) -> dict:
+    """Count the rows in each class of a step expression."""
+    value = f"TRY_CAST({sql_name(col)} AS DOUBLE)"
+    bounds = [None, *breaks, None]
+    tests = [
+        " AND ".join([f"{value} >= {low}"] * (low is not None) + [f"{value} < {high}"] * (high is not None))
+        for low, high in zip(bounds, bounds[1:])
+    ]
+    counts = ", ".join(f"count(*) FILTER ({t})" for t in tests)
+    res = query_value(f"SELECT {counts} FROM read_parquet({sql_str(source)})", crawl.local_root, crawl.timeout, ref)
+    if not res.get("ok"):
+        return {"error": res.get("error")}
+    classes = [{"from": low, "below": high, "rows": int(n)} for low, high, n in zip(bounds, bounds[1:], res["rows"][0])]
+    return {"classes": classes, "empty_step_classes": [c for c in classes if not c["rows"]]}
 
 
 # ------------------------------------------------------------- repo facts
@@ -909,39 +1318,48 @@ def repo_facts(repo: Path, root_vcs: str | None) -> dict:
 # --------------------------------------------------------------- the rest
 
 
-def similarity(nodes: list[dict], kind: str, limit: int = 60) -> list[dict]:
-    """Find collections with similar docs."""
-    docs = []
+def similarity(nodes: list[dict], kind: str, budget: float = 60) -> tuple[list[dict], dict]:
+    """Find collections with similar docs, and say how much was compared.
+
+    Compare words, in a fixed random order, and stop after `budget` seconds. A
+    large catalog then gives a spread sample instead of its first collections.
+    """
+    words: dict[str, list[str]] = {}
     for n in nodes:
         doc = n.get(kind)
         if n.get("type") != "Collection" or not doc or not doc.get("saved"):
             continue
-        docs.append((n, doc))
-    docs = docs[:limit]
-    texts = {}
-    for n, doc in docs:
         text = (OUT_DIR / doc["saved"]).read_text(encoding="utf-8", errors="replace")
         for token in filter(None, [n.get("title"), n.get("id"), (n.get("id") or "").split("/")[-1]]):
             text = text.replace(token, "<NAME>")
-        texts[n["path"]] = re.sub(r"\s+", " ", text)
-    pairs = []
-    keys = list(texts)
-    for i, a in enumerate(keys):
-        for b in keys[i + 1 :]:
-            sm = difflib.SequenceMatcher(None, texts[a], texts[b], autojunk=False)
-            if sm.real_quick_ratio() < 0.6 or sm.quick_ratio() < 0.6:
-                continue
-            ratio = sm.ratio()
-            if ratio >= 0.6:
-                pairs.append({"a": a, "b": b, "ratio": round(ratio, 3)})
-    return sorted(pairs, key=lambda p: -p["ratio"])[:40]
+        words[n["path"]] = text.split()
+    counts = {path: Counter(w) for path, w in words.items()}
+    order = list(itertools.combinations(words, 2))
+    random.Random(0).shuffle(order)
+    found: list[dict] = []
+    compared = 0
+    started = time.time()
+    for a, b in order:
+        if time.time() - started > budget:
+            break
+        compared += 1
+        # The shared words give an upper bound for the ratio.
+        if 2 * (counts[a] & counts[b]).total() < 0.6 * (len(words[a]) + len(words[b])):
+            continue
+        ratio = difflib.SequenceMatcher(None, words[a], words[b], autojunk=False).ratio()
+        if ratio >= 0.6:
+            found.append({"a": a, "b": b, "ratio": round(ratio, 3)})
+    found.sort(key=lambda p: (-p["ratio"], p["a"], p["b"]))
+    return found[:40], {"documents": len(words), "pairs": len(order), "pairs_compared": compared, "pairs_similar": len(found)}
 
 
 def registry_urls(data: bytes) -> set[str]:
     """Read catalog URLs from current and legacy registry exports."""
     doc = json.loads(data)
-    urls = {link["href"] for link in doc.get("links", []) if link.get("rel") == "child" and link.get("href")}
-    urls |= set(re.findall(r'"url"\s*:\s*"([^"]+)"', data.decode("utf-8", "replace")))
+    links = [link for link in doc.get("links", []) if link.get("rel") == "child" and link.get("href")]
+    urls = {link["href"] for link in links if link.get("portolan_registry:status") != "removed"}
+    if not links:
+        urls = set(re.findall(r'"url"\s*:\s*"([^"]+)"', data.decode("utf-8", "replace")))
     return {u.rstrip("/") for u in urls}
 
 
@@ -1037,6 +1455,8 @@ def run_doc_code(crawl: Crawl, max_blocks: int, timeout: int, shell: bool) -> li
                             again["ran_after_earlier_blocks"] = len(sql_setup)
                             res = again
                     sql_setup.extend(sql_setup_statements(b.code))
+                    if same := identical_totals(res):
+                        res["identical_totals"] = same
                 elif runner == "python":
                     res = run_python(b.code, doc["href"], crawl.local_root, timeout)
                     if not res["ok"] and earlier and "NameError" in (res.get("stderr") or ""):
@@ -1060,21 +1480,28 @@ def run_claim_checks(crawl: Crawl, max_blocks: int, timeout: int) -> list[dict]:
                 if len(results) >= max_blocks:
                     results.append({"node": n["path"] or ".", "doc": kind, "line": c["line"], "ok": None, "error": "not run, over the limit"})
                     continue
-                res = run_sql(c["sql"], doc["href"], crawl.local_root, timeout)
+                res = run_sql(c["sql"], doc["href"], crawl.local_root, timeout, spatial=bool(SPATIAL_RE.search(c["sql"])))
                 res["claim_holds"] = (not res.get("rows")) if res.get("ok") else None
                 results.append({"node": n["path"] or ".", "doc": kind, "line": c["line"], "sql": c["sql"][:2000], **res})
     return results
+
+
+def tool_versions() -> dict:
+    import duckdb
+
+    return {"python": sys.version.split()[0], "duckdb": duckdb.__version__}
 
 
 OUT_DIR = Path(".")
 
 
 def main(argv: list[str] | None = None) -> int:
-    global OUT_DIR
+    global OUT_DIR, BASE_URL, LOCAL_ROOT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("catalog", help="root catalog.json URL or local catalog directory")
     ap.add_argument("--out", required=True, type=Path, help="directory for facts.json and source files")
     ap.add_argument("--repo", type=Path, help="catalog source checkout")
+    ap.add_argument("--base-url", help="address a local catalog will have; URLs under it are read from the local files")
     ap.add_argument("--rashid", default=None, help="command that runs rashid (default: rashid on PATH, else uvx rashid)")
     ap.add_argument("--no-rashid", action="store_true", help="skip rashid")
     ap.add_argument("--rashid-data", action="store_true", help="let rashid read every asset (slow on large catalogs)")
@@ -1100,15 +1527,23 @@ def main(argv: list[str] | None = None) -> int:
         root_file = p if p.name == "catalog.json" else p / "catalog.json"
         local_root = str(root_file.parent)
         catalog = str(root_file)
+    if args.base_url and not local_root:
+        ap.error("--base-url needs a local catalog directory")
+    LOCAL_ROOT = local_root or ""
+    BASE_URL = args.base_url.removesuffix("catalog.json").rstrip("/") + "/" if args.base_url else ""
 
     crawl = Crawl(catalog, OUT_DIR, local_root, args.timeout, args.max_nodes)
     crawl_node(crawl, catalog)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda found: collection_facts(crawl, *found), crawl.collections))
     root = crawl.nodes[0] if crawl.nodes and crawl.nodes[0]["href"] == catalog else None
 
     facts: dict = {
         "schema": "catalog-grader-facts/1",
         "catalog": args.catalog,
         "local": local_root is not None,
+        "base_url": BASE_URL or None,
+        "tools": tool_versions(),
         "collected_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "crawl_errors": crawl.errors,
     }
@@ -1146,7 +1581,7 @@ def main(argv: list[str] | None = None) -> int:
             for i, r in zip(retry, pool.map(probe, [results[i]["target"] for i in retry])):
                 results[i] = r
         for r in results:
-            r["cited_in"] = crawl.link_targets[r["target"]][:10]
+            r["cited_in"] = sorted(crawl.link_targets[r["target"]])[:10]
         refused_codes = {401, 403, 407, 429, 451}
         broken = [r for r in results if r.get("ok") is False and r.get("status") is not None and r["status"] not in refused_codes]
         refused = [r for r in results if r.get("ok") is False and r.get("status") in refused_codes]
@@ -1176,8 +1611,10 @@ def main(argv: list[str] | None = None) -> int:
         for b in n[kind]["_blocks"]
         if (n["path"] or ".", kind, b.line) not in ran
     ]
-    facts["agents_similarity"] = similarity(crawl.nodes, "AGENTS.md")
-    facts["readme_similarity"] = similarity(crawl.nodes, "README.md")
+    facts["agents_similarity"], agents_compared = similarity(crawl.nodes, "AGENTS.md")
+    facts["readme_similarity"], readme_compared = similarity(crawl.nodes, "README.md")
+    facts["thin_docs"] = thin_docs(crawl.nodes)
+    facts["similarity_coverage"] = {"AGENTS.md": agents_compared, "README.md": readme_compared}
 
     if args.registry_submission:
         facts["registry"] = {"submission": True}
@@ -1202,6 +1639,11 @@ def main(argv: list[str] | None = None) -> int:
                 n[kind].pop("_blocks", None)
                 n[kind]["claim_check_count"] = len(n[kind].pop("_claim_checks", []) or [])
     facts["nodes"] = crawl.nodes
+    by_image: dict[str, list[str]] = {}
+    for n in crawl.nodes:
+        if digest := (n.get("thumbnail") or {}).get("sha256"):
+            by_image.setdefault(digest, []).append(n["path"])
+    facts["shared_thumbnails"] = [{"sha256": digest, "nodes": paths} for digest, paths in by_image.items() if len(paths) > 1]
     facts["summary"] = {
         "catalogs": sum(1 for n in crawl.nodes if n["type"] == "Catalog"),
         "collections": sum(1 for n in crawl.nodes if n["type"] == "Collection"),
@@ -1209,6 +1651,7 @@ def main(argv: list[str] | None = None) -> int:
         "code_blocks_failed": sum(1 for q in facts["queries"] if q.get("ok") is False and not q.get("environment_error")),
         "code_blocks_environment_errors": sum(1 for q in facts["queries"] if q.get("environment_error")),
         "claim_checks_failed": sum(1 for q in facts["claim_checks"] if q.get("claim_holds") is False),
+        "claim_checks_errored": sum(1 for q in facts["claim_checks"] if q.get("claim_holds") is None),
         "links_broken": len(facts["links"].get("broken", [])),
         "links_unverified": len(facts["links"].get("unreachable", [])) + len(facts["links"].get("refused", [])),
         "thumbnails_likely_blank": [n["path"] for n in crawl.nodes if (n.get("thumbnail") or {}).get("likely_blank")],

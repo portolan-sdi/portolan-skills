@@ -54,7 +54,7 @@ This example uses [Claude Code](https://code.claude.com/docs/en/setup) and [uv](
 
 5. After publication, open the catalog in the [Portolan browser](https://browser.portolan-sdi.org/) and check its maps, thumbnails, and download links. Ask your agent to use `catalog-grader` for a quality review, then `register-catalog` if you want to submit it to the registry.
 
-See the [CLI documentation](https://cli.portolan-sdi.org/) for conversion and publishing commands. The [thumbnail skill requirements](skills/portolan-thumbnails/SKILL.md#requirements) include Node.js 24.22.1 or later, npm, and an agent that can view images. The [Source Cooperative skill](skills/sourcecoop/SKILL.md#prerequisites) covers its CLI, access, and authentication setup.
+See the [CLI documentation](https://cli.portolan-sdi.org/) for conversion and publishing commands. The [thumbnail skill requirements](skills/portolan-thumbnails/SKILL.md#requirements) include uv, an agent that can view images, and Node.js 24.22.1 or later for PMTiles. The [Source Cooperative skill](skills/sourcecoop/SKILL.md#prerequisites) covers its CLI, access, and authentication setup.
 
 ## Installation
 

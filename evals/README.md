@@ -3,8 +3,14 @@
 Use these evaluations with the workflow in
 [Automating eval design and hillclimbing with Claude](https://claude.dev/blog/automating-eval-design-and-hillclimbing/).
 The goal is to build evaluations for every skill and improve both the skills
-and their evaluations over time. The current suite covers
-[`catalog-grader`](catalog-grader/README.md).
+and their evaluations over time. There are three suites:
+
+- [`catalog-grader`](catalog-grader/README.md) covers the skill with the same name.
+- `bootstrap` covers `portolan-bootstrap` and `enrich-metadata`.
+- `reading` covers `reading-portolan`.
+
+`bootstrap` and `reading` run with `claude plugin eval`, and their README files
+give the command. The rest of this page is about `catalog-grader`.
 
 Use `/claude-api build-eval` in Claude Code to design an evaluation for a skill,
 with representative tasks and a grader that maintainers review.
