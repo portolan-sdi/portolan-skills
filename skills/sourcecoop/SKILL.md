@@ -19,7 +19,7 @@ Source Cooperative serves its object storage through a data proxy at `data.sourc
 source-coop --version
 ```
 
-This skill describes version 0.4.1. Version 0.4.0 moved sign-in under `source-coop auth` and does not find a login cached by an older version. After an upgrade, run `source-coop auth login` once. Install it with Homebrew, or with the installer script the CLI README documents:
+This skill describes source-coop 0.4.1. Version 0.4.0 moved sign-in under `source-coop auth` and does not find a login cached by an older version. After an upgrade, run `source-coop auth login` once. Install it with Homebrew, or with the installer script the CLI README documents:
 
 ```bash
 brew install source-cooperative/tap/source-coop
