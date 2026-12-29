@@ -49,6 +49,20 @@ When many pixels are zero, find out what zero means before you report a mean. St
 
 Pixels in a CRS with degrees do not have equal areas. A pixel at 60 degrees north covers half the ground of one at the equator. Weight each row by the cosine of its latitude, or reproject to an equal-area CRS, before you add up areas.
 
+## Choose scenes by date
+
+A scene has a start and an end time, and "scenes from June" can mean two things. Use the same condition for the whole question, and say which one you used:
+
+```sql
+-- scenes whose recording started in June
+WHERE start_datetime >= TIMESTAMPTZ '2025-06-01 00:00:00Z' AND start_datetime < TIMESTAMPTZ '2025-07-01 00:00:00Z'
+
+-- scenes that cover any part of June
+WHERE start_datetime < TIMESTAMPTZ '2025-07-01 00:00:00Z' AND end_datetime >= TIMESTAMPTZ '2025-06-01 00:00:00Z'
+```
+
+Use the first one to count scenes for each month, because each scene then belongs to one month. Use the second one to find everything that shows the ground in a period. Items with a single time have only `datetime`, so look at the columns first.
+
 ## Find a scene and read part of it
 
 This example searches the index of a collection, opens the COG of the first match, and reads only the pixels inside the window:

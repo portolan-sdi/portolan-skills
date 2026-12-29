@@ -4,21 +4,18 @@ description: Bring an existing non-compliant catalog or published dataset into P
 ---
 
 <!-- drift: depends-on: portolan-cli, rashid, portolan-spec, portolan-catalog-template -->
-<!-- Defects and counts come from two migrations run in August 2026:
-     pergamino-ide-catalog (183 collections, WFS/GeoServer) and
-     microsoft-ml-road-detections (one collection, 235 partitions, 12 GB). -->
 
 # Portolan Migrate
 
-Something already exists. A catalog built by an older toolchain, a folder of GeoParquet with a README, a Source Cooperative product that predates Portolan. It has users, download counts, and URLs other people have written down. Your job is to bring it into compliance without breaking any of that.
+Use this skill when a catalog or a published dataset already exists and must survive. It can be a catalog from an older toolchain, a folder of GeoParquet with a README, or a Source Cooperative product from before Portolan. People already use it and have written down its addresses. Bring it into compliance without breaking any of that.
 
-Use `portolan-bootstrap` when there is no catalog yet and you are converting a data source. Use this skill when the artifact exists and must survive.
+When there is no catalog yet, use `portolan-bootstrap` instead.
 
-## Preserve What Already Exists
+The examples come from two migrations in August 2026: pergamino-ide-catalog, with 183 collections from a WFS service, and microsoft-ml-road-detections, one collection with 235 partitions and 12 GB.
 
-The data is innocent until a named requirement proves otherwise. That rule decides most of what follows.
+## Principles
 
-Do not re-download upstream, reconstruct from source, filter rows, rename descriptive fields, or change CRS, geometry, or partitioning because a rewrite would be tidier. When a rule forces a change, quantify it. Report before and after row count, file count, and size. Say which rule forced it, and say whether it is reversible:
+**Leave the data alone until a rule requires a change.** Do not download the source again, filter rows, rename columns, or change the CRS, the geometry, or the partitions because it would be tidier. When a rule does force a change, name the rule, say whether the change can be undone, and show the counts before and after:
 
 ```
 files       235 -> 235
@@ -29,21 +26,15 @@ max rg rows 3,593,665 -> 100,000   (PORTO-FMT-009 caps at 150,000)
 bytes       11,415,256,478 -> 11,999,057,592   (+5.11%)
 ```
 
-That table is the deliverable for any data change. Without it you cannot tell a repair from a corruption.
+Without this table, nobody can tell a repair from damage.
 
-## Principles
+**Audit before you plan.** The audit often shows that little work is needed. One audit of fourteen points found a single required change.
 
-**Audit before you plan.** The plan's value is showing how little work is required. One migration ran a fourteen-point data audit and found exactly one mandatory change.
+**The old catalog is online now.** Readers see its faults today, and its old files stay online after your upload until somebody removes them.
 
-**Falsify your green run.** A validator that has never failed on this catalog has told you nothing. Plant a known violation and confirm the validator reports it. Then trust a clean pass.
+**Ask the publisher.** The licence, the exclusions, and what counts as sensitive are their decisions.
 
-**Measure before you write.** Every derived number in the documentation comes from a query you ran over the whole dataset. Do not use a sample. Do not use an estimate.
-
-**The old catalog is live.** Its defects are served right now, and its stale objects will survive your push. Treat the remote as something to reconcile, not something that updates itself.
-
-**Ask the publisher.** Licence, sensitivity, and exclusions are their call, not yours. Two of the three cost real rework when guessed.
-
-**Fix upstream faults upstream.** File the issue rather than papering over it here. A workaround in this catalog becomes a defect every other catalog inherits.
+**Report faults where they belong.** File an issue on the tool or the specification. A workaround in this catalog helps no other catalog.
 
 ## Before You Touch Anything
 
@@ -59,80 +50,67 @@ diff -r -q "$SRC" "$BK/tree"
 chmod -R a-w "$BK/tree"
 ```
 
-**A bare `rsync -a` sweeps in credentials.** One session started copying the working tree and had to kill the run, because it was pulling in `.env.local`, `.venv`, and `.git`. Exclude explicitly, then prove the result is clean:
+A plain `rsync -a` also copies credentials, such as `.env.local`. Check that the backup has none. This command must print nothing:
 
 ```bash
 find "$BK" \( -name '.env*' -o -name '*credential*' \
   -o -name '*secret*' \) -print
 ```
 
-That must return nothing.
+Write a manifest with the sha256 of every file, and compare the number of files with the number you expect. Use Python for this. Colors and other decoration in terminal output have broken manifests that were made with `find` and `ls`.
 
-**Build the manifest in Python, not in a shell pipeline.** Terminal output decoration corrupted `find` and `ls` three separate times in one session, once producing an empty manifest that verified successfully. Walk the tree in Python, write sha256 for every file, and assert the file count you expect before declaring the backup good.
+Git is not a backup of the dataset, because the data files are not in the repository.
 
-Do not treat git as the backup. Data files are gitignored, so a repository is not a copy of the dataset.
+### Compare the published files with yours
 
-### Pull the Remote in Full
+Download the published metadata, and compare the content of each file with your local copy. The better version can be the published one. In one migration, only the server still had a `metadata.yaml` with a title, a description, and a licence. A new extraction had replaced the local file with a template.
 
-A diff is not enough. Fetch the remote bytes and compare them.
+Look also for files that the metadata names and the server does not have, and for files on the server that nothing names.
 
-One migration found all 178 `collection.json` files byte-identical between local and remote, which meant every defect was live. The same pull found something a metadata diff would have missed. The remote stored a **curated** `.portolan/metadata.yaml`. It listed a real title, a Spanish description, a contact, `CC-BY-4.0`, a citation, and thirteen thematic keywords. A local re-extraction had already overwritten it with `TODO: Add value`. The good metadata existed only on the server.
+For a large partitioned dataset, compare the partition keys and the sizes instead of downloading everything. Then compare the MD5 of a few local files with their ETag. An ETag with a `-` in it belongs to an upload in parts and is not the MD5 of the file.
 
-The same pull also found 106 declared style assets that were never uploaded and returned live 404s, two corrupt 28,672-byte PMTiles that were SQLite intermediates, and stray `.pmtiles-journal` files. Against 20,513 downloads in the previous 28 days.
+Stop and ask when you cannot tell which copy is the right one.
 
-For a large partitioned dataset, join on partition key and size rather than fetching everything, then spot-check ETags against local md5. Fall back to size alone where the ETag shows a multipart upload.
+### Record the published addresses
 
-Stop and ask if the two copies differ in a way that changes which is authoritative.
+Run this before you change anything, because you cannot collect the old addresses afterwards. The script follows the links from the root and writes down every address and every id. `$SKILL` is the directory of this skill:
+
+```bash
+uv run "$SKILL/reference/tools/check_urls.py" inventory "$CATALOG_URL" old-urls.json
+```
+
+It also lists the links that are broken already, so that you do not take them for damage later. [Keep data URLs working](#keep-data-urls-working) uses this file.
 
 ## Audit
 
-### Read the Extraction Report First
+### Read the extraction report first
 
-If the catalog came from `portolan extract`, `.portolan/extraction-report.json` names every layer that failed and why. One catalog's report read `188 layers, 179 succeeded, 9 failed`, in two clean classes:
+If the catalog came from `portolan extract`, `.portolan/extraction-report.json` names every layer that failed and the reason. It does not name every problem. In one catalog, a layer whose geometries were all empty was missing without a message, and a layer that failed later, while its tiles were made, was still linked.
 
+So compare three lists: the layers of the source, the folders on disk, and the child links in `catalog.json`. A folder without a link is a collection that nobody can find.
+
+### Count every defect in every collection
+
+A sample hides how much work there is. Run the validator over the whole catalog, and let the `catalog-grader` script collect the facts for every collection:
+
+```bash
+rashid check "$CATALOG_URL" --summary
+uv run "$SKILL/../catalog-grader/scripts/collect_facts.py" "$CATALOG_URL" --out facts
 ```
-Cannot do natural order without a primary key, please add
-```
 
-WFS pagination on a table with no primary key. Five layers, three attempts each.
+Then look for these problems, which old catalogs often have:
 
-```
-Unable to merge: Field alt-piso has incompatible types: double vs int64
-```
+- Template text such as `TODO: Add value` in `.portolan/metadata.yaml`. The README is made from that file, so the placeholder is on the public page too.
+- A CRS in the metadata that differs from the CRS of the data.
+- A README on disk that no asset or link names.
+- Fields that no extension declares, and asset roles that differ between similar collections.
+- `rel: via` links whose media type is wrong, such as `text/html` for a link that returns GML.
 
-An Arrow schema conflict between pages. Four layers.
+For checks of the data, read the footers of the Parquet files instead of the rows. They hold the number of empty values, the minimum and maximum, the geometry types, and the schema of each file.
 
-The report also missed two failures. One layer extracted 1,098 features whose geometries were all NULL and was dropped downstream in silence. Another failed at the tiling stage yet stayed linked in `catalog.json`, so the catalog advertised a collection without tiles, a thumbnail, or a style.
+### Classify, then size the work
 
-Compare the child links in `catalog.json` against the directories on disk. That catalog had 188 directories and 178 links, so ten collections existed and were unreachable.
-
-### Count Every Defect Across Every Collection
-
-Sampling hides the extent of the problem. Count. One catalog's audit, which is a serviceable checklist for the next one:
-
-| Field | Found | Requirement |
-|---|---|---|
-| `title` | 1 of 178 | MUST |
-| `providers` | 0 of 178 | MUST |
-| Licence other than `proprietary` | 0 of 178 | `proprietary` MUST NOT be used (PORTO-CORE-060) |
-| `rel: describedby` | 0 of 178 | MUST |
-| `rel: agents` | 0 of 178 | MUST |
-| Portolan schema URI | 0 of 178 | MUST (PORTO-CORE-006) |
-| Style carrying the `default` role | 0 of 178, though 167 have two styles | MUST where more than one |
-| `AGENTS.md` on disk | 0 | MUST |
-| Populated temporal extent | 0 of 178 | |
-| `documentation` asset | 56 of 178, though 178 READMEs existed on disk | |
-| CRS | 63 declared EPSG:3857 over EPSG:4326 data | |
-
-Also look for unregistered custom fields, asset roles that disagree between collections, and `rel: via` links typed `text/html` where the response is GML.
-
-Then read `.portolan/metadata.yaml`. That catalog's file contained literal `'TODO: Add value'` for contact, name, email, and licence, and the generated root README **published those placeholders as document text**, including a malformed `TODO: Add value <TODO: Add value>`. Generated documentation propagates whatever the metadata says, so unfilled templates become published prose.
-
-Audit data from Parquet footer statistics rather than by reading rows. Nulls, minima, maxima, distinct values, geometry types, and schema drift across partitions all live in the column-chunk metadata. An entire 256-million-row integrity audit ran without touching row data.
-
-### Classify, Then Size the Work
-
-Sort every collection into one of these buckets:
+Sort every collection into one of these groups, and show the user the counts:
 
 - already conformant
 - metadata only
@@ -144,73 +122,30 @@ Sort every collection into one of these buckets:
 - provenance or licence problem
 - unresolved
 
-Present the counts. That table is what tells the user whether this is an afternoon or a week.
+Before any conversion, run the `portolan-bootstrap` [mirror-path assessment](../portolan-bootstrap/reference/mirror-path.md) against representative upstream assets. Add its evidence and maintenance estimate to the migration checkpoint. Use a metadata-only mirror only when the upstream data meets the specification requirements that apply to it. Otherwise, build a full mirror with conformant data copies.
 
-Before any conversion, run the `portolan-bootstrap` mirror-path assessment against representative upstream assets. Add its evidence and maintenance estimate to the migration checkpoint. Use a metadata-only mirror only when the upstream data meets the specification requirements that apply to it. Otherwise, build a full mirror with conformant data copies.
+## Compare with a new extraction before you patch
 
-## Check Whether the Toolchain Moved Before You Decide to Patch
+A new extraction with the current tools can be cheaper than repairs and give a better catalog. In one migration, the current tools extracted eight of eight failed layers in 103 seconds. They also wrote metadata, legends, and styles that the old catalog did not have.
 
-This is the highest-leverage step in the skill, and it is easy to skip.
+1. Read which tool versions made the old catalog. They are recorded in `.portolan/`.
+2. Extract one typical collection again with the current version.
+3. Compare the result with the published collection.
 
-<!-- keep-version: 1.2.0 - the version that built that catalog -->
-One catalog was built on 2026-06-09 with `portolan 1.0.0a0` and `gpio 1.2.0`, and nine layers had failed extraction. The plan was to patch them one at a time. Re-running extraction on the current toolchain recovered **eight of eight in 103 seconds**, where the original harvest had spent 821 seconds and failed. The reason was one upstream commit adding a `sortBy` parameter for stable pagination on tables with no primary key, plus schema unification for the `decimal128` against `int64` conflicts.
+A new extraction can also be the wrong choice. The source can have changed or gone, and the old catalog can hold text that somebody wrote by hand. When the source no longer works, read [Sources that disappear](../automated-catalog-updates/reference/disappearing-sources.md) before you look for another one.
 
-Inspecting the new output changed the plan entirely. The current CLI wrote a far better collection than the one on disk: schema URI, checksums, `AGENTS.md`, `rel: via`, `table:columns`, a `default`-roled style, and a legend harvested from WMS `GetLegendGraphic`. The new `default.json` was the publisher's own SLD cartography rather than flat blue.
+Stop at the **patch or re-extract** checkpoint.
 
-So before choosing:
+## Validate against the specification
 
-1. Read the toolchain versions the old catalog recorded in `.portolan/`.
-2. Compare against what is installed now.
-3. Re-extract one representative collection and diff the result against its current form.
+The [specification](https://github.com/portolan-sdi/portolan-spec) decides what conforms. rashid checks its rules, and `portolan check` runs rashid. When rashid and the specification disagree, file an issue on rashid with the `PORTO` id, and record the workaround in `docs/conformance.md`. Do not switch off a rule to get a clean result.
 
-Re-extraction can be cheaper than patching and strictly better in output. It can also be wrong, when the upstream service has changed or gone away. Make it a checkpoint and show the diff.
+- **Know which rashid runs.** `portolan check` uses the rashid that portolan-cli installs, and `rashid check` uses the one on your `PATH`. They can differ. The template's conformance test names the range of versions that it accepts.
+- **Declare one version of the specification.** rashid reads the version from the root catalog and reports every catalog and collection with another one as `PTL-CNF-002`. Choose the version, set the same schema URI everywhere (PORTO-CORE-006), and check what the CLI wrote.
+- **Prove that the check can fail.** A clean result means little until you have seen the same check find a fault. Break a copy of the catalog on purpose, run the validator, and confirm that it reports the fault.
+- **Accept a deviation only in writing.** A rule id goes into `ACCEPTED` in `tests/test_conformance.py` together with a row in `docs/conformance.md` that gives the reason and the issue.
 
-### Checkpoint: Patch or Re-extract
-
-Present the version delta, the sample diff, an estimated runtime for a full re-extraction, and anything the old catalog stores that a re-extraction would destroy. Ask which path to take.
-
-## The spec is ground truth. rashid checks it
-
-[portolan-spec](https://github.com/portolan-sdi/portolan-spec) is the standard. Each requirement has a `PORTO-CORE-NNN` or `PORTO-FMT-NNN` id in `specs/portolan/requirements.yaml`. rashid implements those requirements and reports `PTL-*` rule ids that cite them. `portolan check` runs rashid.
-
-Where rashid and the spec disagree, the spec decides. File the disagreement against rashid, cite the `PORTO` id, and record the workaround in `docs/conformance.md`. Do not weaken the validator, suppress findings, or add an allow-list entry to obtain a clean run. Where the CLI, `stac-check`, or your own reading disagrees with rashid and the spec is silent, rashid stands until the spec says otherwise.
-
-### Pin the version
-
-The template's `tests/test_conformance.py` requires rashid `>=0.5.2,<0.6.0` on `PATH`. Use the same version in the repository virtualenv and CI.
-
-Then check which one you are invoking. `portolan check` imports rashid from the CLI's own environment, while a bare `rashid check` uses whatever is on `PATH`. They are routinely different versions on the same machine. Re-running with a newer validator and getting an identical error count is a finding. It can mean the rules you care about never ran.
-
-### Declare One Schema Version
-
-Every catalog and collection MUST declare the versioned Portolan schema URI in `stac_extensions` (PORTO-CORE-006). rashid reads the profile version from the **root** catalog and flags every object whose URI differs from it as `PTL-CNF-002`. Measured on a 197-object catalog by flipping only the root URI, that is 196 findings, one per object. Set the version once, at the root, and make the per-collection pass match it.
-
-<!-- keep-version: 0.9.0 - what older releases stamped -->
-Take the version from the spec release you are targeting. The CLI stamps the highest schema version the installed rashid bundles, so what it writes tracks a dependency rather than your target. portolan-cli 0.10.0 stamps Portolan v0.3.0. portolan-cli 0.9.0 and earlier stamped v0.2.0, so a catalog they wrote declares v0.2.0 at the root. Read the root URI before you migrate. Set it explicitly when your target differs from what the CLI writes, and check it with standalone rashid 0.5.2. The reference generators keep the URI in a module constant so the choice is explicit.
-
-### Check staged partitions before publishing
-
-rashid 0.5.2 expands a local relative `partition:glob` and checks every matched file. A `file://` glob leaves the partitions unread. The published catalog keeps an absolute, listable bucket glob such as `s3://`, `gs://`, or `az://` (PORTO-FMT-064, PORTO-FMT-075).
-
-Build a throwaway tree that mirrors the published layout, with hrefs rewritten to relative paths and the glob rewritten to a local relative pattern. Symlink the partitions rather than copy them, then run the data pass against that tree. Checksums still match, because the symlinks point at the same files the generator measured. See `reference/tools/validate_with_data.py`.
-
-Expect `PTL-PRT-002` at `/partition:glob` on the rewritten collection. The relative glob is deliberate and stays in the throwaway tree. Judge the data pass on the `PTL-DAT-*` findings and fail the run on any other error. Keep `PTL-PRT-002` enabled in the published catalog and out of `ACCEPTED`.
-
-### Run a Negative Control
-
-Build a deliberately broken copy of the catalog, run the validator, and confirm it fails. Do this before you trust any clean run, not after. Plant a partition with a row group over the 150,000-row cap (PORTO-FMT-009) and confirm the throwaway-tree check fails with `PTL-DAT-008` at `/partition:glob`. It is the cheapest step in this skill.
-
-### Never Widen the Allow-List
-
-The template provides `docs/conformance.md` and an `ACCEPTED` set in `tests/test_conformance.py` that starts empty. A rule id enters `ACCEPTED` only alongside a row in that file. The row states what was accepted, where, why, and the issue that tracks it. Both or neither. A silently widened allow-list is a false claim about what the catalog conforms to.
-
-`reference/conformance.md` contains the one section a migrated catalog adds to the template's file.
-
-### `stac-check` Is Advisory, and Currently Crashes
-
-Every Portolan Collection fails it with `'list' object has no attribute 'get'`. That is a stac-validator defect, tracked as [portolan-spec#157](https://github.com/portolan-sdi/portolan-spec/issues/157), and the template's `tests/test_stac_valid.py` and `docs/conformance.md` already tolerate that one string narrowly. The spec's own reference catalog fails identically, so no change to your catalog avoids it. Diagnosing it from scratch cost eleven turns in one session and six in the other. Do not re-diagnose it.
-
-`stac-check` also recommends a `rel: self` link. The spec agrees for the root of a catalog served from one fixed URL, which SHOULD have an absolute `self` link (PORTO-CORE-081). Keep that link. rashid uses it as the base for resolving absolute structural links.
+A partitioned collection needs one more check before you publish. [conformance.md](reference/conformance.md) explains how to test all the partitions on your disk.
 
 ## Old styles usually need replacing
 
@@ -242,100 +177,92 @@ Render every collection and look at the images. That is the only gate that catch
 
 ## Measure Before You Write the Number
 
-Invented figures reached draft documentation three times in one session:
+Compute every number in the documentation over the whole dataset, with a query that you ran. Do not estimate, and do not use a sample. If you cannot compute a number over everything, say in the text what it covers.
 
-- a bbox count off by 35 percent
-- three query results
-- global quantiles computed from a biased 40-file sample
+Lengths and areas in DuckDB need the right axis order. Without it, the result is wrong and there is no error. See [spatial queries](../reading-portolan/reference/spatial-queries.md).
 
-All were plausible. All were wrong.
-
-Publish a derived number only after you compute it over the whole dataset. These traps make wrong numbers easy:
-
-**DuckDB `ST_Length_Spheroid` returns silently wrong finite values**, not just `NaN`, and was still wrong in 1.5.5. Cross-checked against a hand-written Vincenty inverse, a haversine implementation over raw WKB agreed to 0.2 percent while DuckDB disagreed erratically in both directions. `ST_Union_Agg` also segfaults on large geometries. Use the bbox covering column instead.
-
-**Measure spatial ordering against each file's own extent.** One session spent seven turns concluding a catalog had no spatial ordering anywhere, then found the opposite: 170 of 179 files were Hilbert-ordered and none were unordered. The first measurement scored every file against one catalog-wide envelope, and a file sorted on its own extent traces a different curve, so it reads as random under someone else's. Run an explicitly sorted control to calibrate the threshold before believing either answer.
+To test whether the files are sorted by location, measure each file against its own extent. Measured against the extent of the whole catalog, a well-sorted file looks random. Sort one file yourself, and measure it too, so that you know what a good value looks like.
 
 ## Sensitive Data
 
-Scan in two stages. A regex over column names flagged 41 of 179 collections in one catalog. Sampling two non-null values per flagged column cleared **38 of the 41**, a 93 percent false-positive rate on names alone.
+[Check for personal data](../portolan-bootstrap/reference/build-checks.md#check-for-personal-data) explains how to look through the columns, and what to do with a finding. Also scan the metadata for email addresses, as [Personal contact details](../enrich-metadata/SKILL.md#personal-contact-details) describes.
 
-The one real finding was not caught by name matching at all. It was identified by the combination of columns present, plus reading the free-text fields. Names tell you where to look, not what you found.
+In a migration the data is already public. Tell the publisher about a finding right away, before you finish the rest.
 
-These lessons cost rework:
+## Restructure
 
-**Publishing the exclusion reasons is itself a disclosure.** A README listing which layers were withheld and why is a map to exactly the data you decided not to amplify. Keep the list, drop the reasons.
+A flat list of 178 collections is hard to browse. Grouping them into sub-catalogs helps readers, and it also removes many validation errors at once. A group changes the address of the metadata of each collection in it, so ask before you do it.
 
-**The publisher decides.** In that migration the data owner reviewed the finding and rejected it outright, which made four exclusions moot after they were published. Ask before excluding, and treat your own scan as a question rather than a verdict.
+- Write a table that assigns each collection to a group. Do not use a name pattern, because a wrong match is hard to see. Test that each collection is in exactly one group, and list the excluded ones.
+- Do not merge or split collections only because of their number. People have saved the ids and the addresses.
+- Use one folder for each dataset when several share a bucket, with everything that the dataset needs inside it. Files that belong to several datasets go into a separate folder, such as `meta/`.
+- When a collection has only a few features, check that its tiles go deep enough. [Count features per zoom](../portolan-styles/reference/tiles.md#count-features-per-zoom) has the repair.
 
-## Restructuring at Scale
+### Keep data URLs working
 
-A flat catalog of 178 collections is hard to browse and expensive to fetch. Grouping one into 13 thematic sub-catalogs took it from 2,129 rashid errors to 239, because much of the error count was structural.
+People have the old addresses in queries, notebooks, and maps, and you cannot ask them all to change. Metadata can move, because a reader who starts at the root finds it again. Data files should stay where they are.
 
-Map collections to groups with an **explicit table**. Do not use a pattern match. A regex is harder to audit than a list, and a misfiled collection means a permanent ID change once the catalog is published. Validate the table. Every collection appears in exactly one group. List the excluded set separately.
+**The default is to move no data.** Write the new `collection.json` in its new folder, and let its links point back to the old place of the file, such as `"href": "../counties.parquet"`. The [us-census-catalog](https://source.coop/portolan-mirrors/us-census-catalog) does this.
 
-Do not collapse collections because the count feels large, and do not preserve all of them blindly either. Collection identity is a user-visible URL. Any substantial restructuring is a checkpoint.
+**When a file must move, keep it reachable at the old address:**
 
-Where a collection has few features, check its tile zoom. A two-feature collection tiled to `maxzoom 0` puts both points in one pixel, and no framing rescues that. `portolan-thumbnails` covers the repair.
+| What people use | What to do |
+|---|---|
+| A data file | Keep a copy at the old address, or let your server answer the old address with the new file. Do not rely on a redirect. Nobody has tested which tools follow one when they read part of a file |
+| A pattern such as `latest/country=*/*.parquet` | The listing must work too. Keep copies, or let the server list the files under the old names and also accept those names |
+| A folder that people open in a web browser | Redirect to the new place with status 301 |
+
+Most object storage cannot answer one address with another file. There, keeping a copy is the only choice. Give the copies an end date only when the publisher agrees, and write that date in the README.
+
+**Keep the ids.** When the publisher renames a layer, keep the id of your collection. Record the pairs of names in a table in the repository, so that the next build does not make a second collection. Decide early whether a layer must be split because its parts have different licences, since that creates new ids.
+
+**Keep old editions unchanged.** When you add a new edition beside an old one, put a new root above both. Leave the files of the old edition where they are, and link the editions with `predecessor-version` and `latest-version`. When you find a mistake in a file that you promised never to change, publish the corrected file under a new name. Upload it first, then update the metadata, and say how long the old file stays.
+
+After you publish, test every old address:
+
+```bash
+uv run "$SKILL/reference/tools/check_urls.py" check old-urls.json
+```
+
+The script reports each address that is gone, that redirects, that has another id, or that no longer supports reading a part of the file. After an approved restructuring, the old metadata addresses are in that list. Every data file must pass. It prints each partition pattern for you, because only a query can test one.
 
 ## Publication
 
-Do everything locally first. Then, in order: diff, publish, verify as a consumer, prune.
+Do all the work locally first. Then compare, publish, check as a reader, and remove old files, in that order.
 
-### The Diff Comes First
+### Compare before you publish
 
-One restructure produced this:
+List which objects are new, which are replaced, and which are on the server but no longer in your catalog. Uploading deletes nothing, so the third group stays online at its old addresses. One restructuring left 1,492 such files.
 
-```
-NEW (added)  : 1,682
-REPLACED     : 2        catalog.json, README.md
-ORPHANED     : 1,492    left live unless pruned
-```
+With `portolan push`, a collection whose metadata changed and whose data did not needs `--force`. In a test with portolan-cli 0.10.0, a push without it left the old `collection.json` on the server.
 
-Publishing never deletes. Those 1,492 objects stay served, at their old URLs, alongside the new catalog, until something removes them.
+### Check as a reader
 
-Guard the prune list. Any remote key that matches one of the new prefixes but is absent locally goes into a `refuse` bucket, never a `delete` one, because that pattern means your local tree is incomplete rather than that the object is stale. Prove every object you intend to delete is recoverable from the backup, dry-run the deletion, then batch it.
-
-### Traps found only after publishing
-
-**`partition:glob` must use a bucket-native scheme.** Expanding a glob needs a directory listing and plain HTTP does not provide one, so the pattern is sent literally and returns 404. PORTO-FMT-064 requires an absolute, listable URL. Asterisks in an HTTP path do not provide a listing. The single-file case is unaffected, so state plainly in the documentation which access path needs credentials and which does not.
-
-**A bucket name containing dots needs path-style addressing.** Virtual-host addressing fails TLS verification. The documented setup has to say so and state the endpoint. Otherwise the reader's first query fails.
-
-**Link checking by HTTP status does not work on Source Cooperative.** It is a single-page app and returns 200 for every path, including paths outside the product. Fetch the rendered page and read the emitted HTML.
-
-**Relative markdown links resolve one directory too high**, because the rendered root page has no trailing slash, so a bare `href="AGENTS.md"` points outside the product. Publish absolute URLs.
-
-### Run Every Documented Query Against Published Data
-
-Treat this as a gate. Use only the setup the documentation gives the reader, from a clean environment. This is what caught the broken `partition:glob`, after the catalog had already been declared finished.
-
-If a documented query fails, fix the query or delete it. Do not publish it broken.
-
-Then run rashid 0.5.2 against the published catalog. It lists the bucket glob anonymously and samples up to 64 partition footers, with up to four partitions for row ordering. It also probes the host for range support and CORS headers.
+Run every query in the documentation against the published data, from a clean environment, with only the setup that the documentation gives. Fix or delete a query that fails. Then run the validator on the public address, and test the old addresses as above:
 
 ```bash
 rashid check "$CATALOG_URL" --data-scope all
 ```
 
-`portolan check --live` takes the published base URL as `--url`, overriding `publish.public_url`. Running rashid directly, the same argument is spelled `--live-base-url`.
+For partitioned data on Source Cooperative, readers need [one more setting](../sourcecoop/SKILL.md#partitioned-data).
+
+### Remove old files
+
+Delete a file only when all of these are true:
+
+- The file is in your backup, and you compared the checksum.
+- Nobody needs the address. It is not a data address in `old-urls.json`, or the user approved its removal.
+- The missing local copy is deliberate. When a file under one of your new folders is on the server and not on your disk, your local copy is probably incomplete. Report it, and do not delete it.
+
+Show the list, do a dry run, and wait for approval.
 
 ## Mechanics
 
-Read `portolan-cli` for the full command reference and `git-backed-catalog` for repository and publication mechanics. This section covers only what migration adds.
+The `portolan-cli` skill covers the commands, and `git-backed-catalog` covers the repository, the tests, and publishing. Migration adds the points below.
 
-Both migrations ran the repository path. Each used a catalog repo created from `portolan-sdi/portolan-catalog-template`. The generators are under `tools/` and the gates are under `tests/`. Publication runs through `tools/publish.py`. Follow `git-backed-catalog` for that. These cautions are specific to migration:
+For runs that take longer than one turn, see [Long runs](../portolan-bootstrap/reference/large-builds.md#long-runs).
 
-**A turn interrupt kills a foreground background job.** One extraction stopped at 84 of 187 layers while reporting exit 0. Detach long runs and poll a log for a completion sentinel:
-
-```bash
-nohup ./run-extract.sh > /dev/null 2>&1 < /dev/null &
-until grep -q 'DONE exit=' extract.log; do sleep 20; done
-```
-
-**Exit code 0 can mean "aborted at a confirmation prompt."** Pipe `yes |` into anything that prompts, or you will read a successful exit from a command that did nothing.
-
-**Deferring thumbnails leaves one rule failing.** Migration often stages thumbnails separately, through `portolan-thumbnails`, so `portolan add --no-thumbnails` is the common call. That leaves `PTL-VIZ-001` failing until the images are published. Expect it in the interim baseline rather than chasing it. Pair `--no-thumbnails` with `check.disabled` in `.portolan/config.yaml` only for a catalog that will never publish thumbnails at all.
+If you make the thumbnails later, `portolan add --no-thumbnails` skips them, and `PTL-VIZ-001` fails until they exist. That is expected. Do not switch the rule off for a catalog that will get thumbnails.
 
 ### Apply what add cannot derive
 
@@ -350,20 +277,11 @@ What `add` still cannot derive is metadata that is stored outside the tree:
 
 Keep that in a generator and re-apply it as an idempotent last pass after every `add`. See `reference/tools/apply_metadata.py`. Add a CI gate that regenerates and diffs, so a hand-edit to generated output fails the build rather than surviving until the next regeneration wipes it.
 
-The generator must leave two fields alone. It keeps the root's absolute `self` link, because the spec requires one (PORTO-CORE-081). It does not touch `updated`, because a mirror sets `updated` to the time of the last sync from source (PORTO-CORE-057), and a metadata re-apply is not a sync.
+The generator must leave two fields alone. It keeps the absolute `self` link of the root (PORTO-CORE-081). It does not touch `updated`, because a mirror sets `updated` to the time of the last sync from source (PORTO-CORE-057), and a metadata re-apply is not a sync.
 
-### Reference Implementations
+### Reference scripts
 
-`reference/tools/` carries six scripts lifted from the two migrations. Each names in its docstring the defect that forced it to exist.
-
-| Script | Works around |
-|---|---|
-| `reencode.py` | Row groups over the `PTL-DAT-008` cap, streamed so peak memory is one batch |
-| `build_collection.py` | Measured extents, counts, and checksums, with a staleness check |
-| `validate_with_data.py` | Remote partition sampling when every staged partition needs a check |
-| `sld_graduated.py` | The SLD converter skipping class-break rules |
-| `fix_styles.py` | Generated styles that omit the source URL or the zoom range |
-| `apply_metadata.py` | Metadata `add` cannot derive from the tree |
+[reference/README.md](reference/README.md) lists the scripts and the problem that each one solves. Copy a script into the repository and edit the values at its top.
 
 ## Checkpoints
 
@@ -384,19 +302,8 @@ The generator must leave two fields alone. It keeps the root's absolute `self` l
 
 | Situation | Action |
 |---|---|
-| Backup contains a credential file | Delete the backup and redo it with explicit excludes |
-| Shell-built manifest looks wrong or empty | Rebuild it in Python and assert the file count |
-| Local and remote metadata disagree | Stop and ask which is authoritative. Do not assume local |
-| A layer failed extraction in the old catalog | Read the report, check whether the toolchain has since fixed it |
-| Collection directory exists but is unlinked | Decide explicitly whether to link or remove it. Do not leave it unlinked |
-| Validator passes on first run | Plant a violation and confirm it fails before believing the pass |
-| rashid and the spec disagree | The spec decides. File the issue against rashid with the `PORTO` id, and record the workaround in `docs/conformance.md` |
-| A finding cannot be fixed | Add a row to `docs/conformance.md` with a tracking issue, then the id to `ACCEPTED`. Never one without the other |
-| `stac-check` crashes on a Collection | Expected. The template's gate tolerates that one string. Do not re-diagnose it |
-| Style renders blank | Check opacity, colour against background, glyphs, and `match` label types before blaming the renderer |
-| Publisher cartography exists but will not convert | Convert it yourself rather than substituting an invented palette |
-| Number cannot be computed over the full dataset | Say the coverage in the documentation. Do not extrapolate from a sample |
-| Sensitivity scan flags a column | Sample values before acting. Expect most flags to be false |
-| Remote holds objects your local tree lacks | Refuse to delete them and report. An incomplete local tree looks identical to a stale remote |
-| Documented query fails against published data | Fix the query or delete it. Do not publish it broken |
-| CLI, browser, validator, or spec behaves wrongly | File the issue upstream and record the workaround in `known_issues` |
+| The backup contains a credential file | Delete the backup, and make it again with that file excluded |
+| The local and the published metadata disagree | Stop, and ask which one is right. Do not assume that yours is |
+| Publisher styles exist and do not convert | Convert them by hand. Do not invent other colors |
+| A finding cannot be fixed | Record it in `docs/conformance.md` with an issue, and then add the rule id to `ACCEPTED` |
+| The CLI, the browser, the validator, or the specification is wrong | File the issue there, and note the effect on readers in `known_issues` |

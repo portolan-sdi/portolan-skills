@@ -9,7 +9,7 @@
 
 `inventory` follows the child and item links from the root. It records the
 address and id of each JSON file, the address of each asset on the same host,
-and each partition:glob. `check` asks for each address again. It exits with 1 when an
+and each partition:glob. It lists links that are broken already. `check` asks for each address again. It exits with 1 when an
 address is gone, when a JSON file has another id, when a data file has lost
 range requests, or when an address now redirects. It cannot test a glob, so
 it prints them for you to query.
@@ -59,13 +59,18 @@ def inventory(root: str, out: Path) -> int:
     metadata: dict[str, str | None] = {}
     data: set[str] = set()
     globs: set[str] = set()
+    broken: list[str] = []
     queue = [root]
     seen = {root}
     while queue:
         url = queue.pop()
         status, _, body = get(url)
+        if status in {403, 404, 410} and url != root:
+            print(f"{url}: answers {status}, broken already")
+            broken.append(url)
+            continue
         if status != 200:
-            print(f"{url} answers {status}. Wrote nothing. Fix the link, then run this again.")
+            print(f"{url} answers {status}. Wrote nothing. Run this again later.")
             return 1
         node = json.loads(body)
         metadata[url] = node.get("id")
@@ -85,6 +90,7 @@ def inventory(root: str, out: Path) -> int:
     elsewhere = {url for url in data - globs if urlsplit(url).netloc != host}
     data -= elsewhere
     result = {"metadata": metadata, "data": sorted(data - globs), "globs": sorted(globs)}
+    result["broken"] = sorted(broken)
     out.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     print(f"{len(metadata)} JSON files, {len(result['data'])} data files, {len(globs)} globs.")
     print(f"Left out {len(elsewhere)} files on other hosts, which your change cannot move.")

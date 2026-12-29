@@ -182,12 +182,24 @@ def test_redirect_is_reported(site, tool, inventory, capsys):
     assert "redirect" in capsys.readouterr().out
 
 
-def test_inventory_of_a_broken_catalog_writes_nothing(site, tool, tmp_path, capsys):
-    site["/cat/roads/a/a.json"] = (500, {})
+def test_inventory_lists_a_link_that_is_broken_already(site, tool, tmp_path, capsys):
+    site["/cat/roads/a/a.json"] = (404, {})
+    path = tmp_path / "urls.json"
+    assert tool.main(["inventory", site["base"] + "/cat/catalog.json", str(path)]) == 0
+    found = json.loads(path.read_text())
+    broken = site["base"] + "/cat/roads/a/a.json"
+    assert found["broken"] == [broken]
+    assert broken not in found["metadata"]
+    assert f"{broken}: answers 404" in capsys.readouterr().out
+    assert tool.main(["check", str(path)]) == 0
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_inventory_stops_without_the_root_or_during_an_outage(site, tool, tmp_path, status):
+    site["/cat/catalog.json" if status == 404 else "/cat/roads/a/a.json"] = (status, {})
     path = tmp_path / "urls.json"
     assert tool.main(["inventory", site["base"] + "/cat/catalog.json", str(path)]) == 1
     assert not path.exists()
-    assert "a.json" in capsys.readouterr().out
 
 
 def test_inventory_keeps_an_existing_file(site, tool, inventory):

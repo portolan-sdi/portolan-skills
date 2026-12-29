@@ -37,7 +37,7 @@ The update jobs of phl-housing-demo, pergamino-ide-catalog, and firms-catalog ru
 | Self-hosted runner | Not tried | The same workflow on a machine you control. You maintain the machine |
 | Cloud batch job, started by a cloud scheduler | Not tried | Large extracts. The job can run in the bucket's region and avoid egress charges. The workflow logic moves out of GitHub Actions |
 
-When a collection is too large for one job, divide it into units that each fit. firms-catalog builds one year at a time, which is about 1 GB of GeoParquet and 1.3 GB of PMTiles, and peaks at about 3 GB of disk. Later jobs read the published data back from the bucket, one year at a time.
+When a collection is too large for one job, divide it into units that each fit. firms-catalog builds one year at a time, which is about 1 GB of GeoParquet and 1.3 GB of PMTiles, and peaks at about 3 GB of disk. Later jobs read the published data back from the bucket, one year at a time. [When a layer does not fit](../portolan-bootstrap/reference/large-builds.md#when-a-layer-does-not-fit) has settings to try first.
 
 Measure before you choose. Run the extract of the largest collection by hand, and record the time, the peak disk use, and the peak memory. Tippecanoe and the archive download often need more disk than the extract itself.
 
@@ -58,7 +58,9 @@ Each re-extraction changes the data, but nothing rewrites the prose. A phrase su
 * Quote no numbers measured from the data. Point to `table:row_count` in `collection.json` and give a query.
 * Name no extraction date. Point to the version list in `collection.json`. A sentence about the first version may keep its date, because the first version never changes.
 
-Enforce both rules with tests that run before every upload. phl-housing-demo and pergamino-ide-catalog have `tests/test_no_data_numbers.py` and `tests/test_no_stale_dates.py`.
+Put the date of the data in the title of the thumbnail, such as "as of 2026-12-29". Render it again only when the map changes visibly.
+
+Enforce both rules for the text with tests that run before every upload. phl-housing-demo and pergamino-ide-catalog have `tests/test_no_data_numbers.py` and `tests/test_no_stale_dates.py`.
 
 ## The scheduled workflow
 

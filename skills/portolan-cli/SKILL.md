@@ -78,6 +78,7 @@ Facts that trip agents:
 - `metadata validate` requires only `contact.name`, `contact.email`, and `license`. The specification requires more, so a pass does not mean that the metadata is complete.
 - `readme` writes the READMEs from `.portolan/metadata.yaml` and replaces what you typed into them. Edit the YAML file and run it again. `AGENTS.md` is different. The CLI writes a stub once, and you write the content.
 - A default date for items goes under `defaults.temporal` in `.portolan/metadata.yaml`. There is no `temporal_extent` key.
+- Some fields come from neither the data nor `metadata.yaml`, such as a `canonical` link. Write them into `collection.json` after `add`. In a test with portolan-cli 0.10.0, a later `add --force` kept a link, an asset, and a field that were added by hand. For many collections, use a script that can run after every `add`, as [portolan-migrate](../portolan-migrate/SKILL.md#apply-what-add-cannot-derive) describes.
 - `check` uses the rashid that portolan-cli installs, which can be another version than your standalone rashid. Use standalone `rashid check` for a published URL. Where the two disagree, the spec decides, and the disagreement is a bug to report.
 - `add` fails on a CRS that it cannot read or transform to WGS84. portolan-cli 0.9.0 published the untransformed bbox instead. Fix or assign the source CRS, then add again. <!-- keep-version: 0.9.0 - an older release behaved differently -->
 

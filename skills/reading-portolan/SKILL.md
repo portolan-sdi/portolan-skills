@@ -365,6 +365,8 @@ Read windows, not whole files. `rioxarray.open_rasterio(url)` is lazy. `da.isel(
 
 Before you compare two rasters, average one, or combine one with a table, read [reference/rasters.md](reference/rasters.md). It has a check that the pixels line up, a check for pixels that you must leave out, and a complete example that finds a scene in `items.parquet` and reads part of its COG.
 
+For a job that reads many remote files, set the [GDAL options for remote reads](../portolan-bootstrap/reference/rasters.md#gdal-settings-for-remote-reads) first.
+
 For conversion, `gdal_translate` and `gdalwarp` read the same `/vsicurl/` URLs as `ogr2ogr`. Point cloud support is not yet defined in the specification (PORTO-FMT-039). Do not promise COPC support.
 
 ## Step 6: visualize
@@ -381,6 +383,12 @@ curl -s $COLL/collection.json \
 ```
 
 `pmtiles show data.pmtiles --metadata` prints the full layer list from a local or remote archive.
+
+### Read tiles that change with the zoom
+
+Some tiles show grid cells at low zoom and features at high zoom. A cell on the edge of a tile is in both tiles, so count each cell identifier once. Layers declare whole zoom levels. Pick the layer from the whole number below the current zoom, with `Math.floor(map.getZoom())`.
+
+A 64-bit cell identifier loses digits when JavaScript reads it from a tile as a number. Compare identifiers as text. When a file has an `h3_res` column, filter on one resolution before you add anything up. Otherwise you count every feature once for each resolution.
 
 ### Use the published style
 
