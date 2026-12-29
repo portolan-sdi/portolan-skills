@@ -255,20 +255,30 @@ def listing_match(url: str, page: str, pattern: str) -> bool:
     candidates = [url]
     if (target.scheme, target.netloc) == (origin.scheme, origin.netloc):
         query = "?" + target.query if target.query else ""
-        candidates.append(target.path + query)
-        candidates.append(posixpath.relpath(target.path, posixpath.dirname(origin.path) or "/") + query)
+        path = target.path or "/"
+        candidates.append(path + query)
+        directory = origin.path if origin.path.endswith("/") else posixpath.dirname(origin.path)
+        candidates.append(posixpath.relpath(path, directory or "/") + query)
     return any(re.search(pattern, candidate) for candidate in candidates)
 
 
-def listed(listing: dict) -> tuple[set[str], str]:
+def listed(listing: dict) -> tuple[set[str], set[str], str]:
     """Return the links on the listing page that match the pattern."""
     status, _, body, address = fetch(listing["url"])
     if status != 200:
         raise CheckError(f"HTTP {status}")
     text = html.unescape(body.decode("utf-8", "replace")).replace("\\/", "/")
     links = re.findall(r"""["'>]([^"'<>\s]+)["'<]""", text)
-    return {urljoin(address, link) for link in links if re.search(listing["pattern"], link)
-            or listing_match(urljoin(address, link), address, listing["pattern"])}, address
+    matched, present = set(), set()
+    for link in links:
+        try:
+            resolved = urljoin(address, link)
+        except ValueError:
+            continue
+        present.add(unquote(resolved))
+        if re.search(listing["pattern"], link):
+            matched.add(resolved)
+    return matched, present, address
 
 
 def section(title: str, lines: list[str]) -> None:
@@ -300,15 +310,18 @@ def check(path: Path) -> int:
 
     if listing := manifest.get("listing"):
         try:
-            links, page = listed(listing)
+            links, present, page = listed(listing)
         except CheckError as error:
             failed.append(f"{listing['url']}: {error}")
         else:
             known = {unquote(entry["url"]) for entry in files}
             new = sorted(url for url in links if unquote(url) not in known)
             listed_urls = {unquote(url) for url in links}
-            expected = {url for url in known if listing_match(url, page, listing["pattern"])}
-            if len(links) * 2 < len(expected):
+            expected = {unquote(entry["url"]) for entry in files
+                        if any(listing_match(url, page, listing["pattern"]) for url in (entry["url"], unquote(entry["url"])))}
+            # Links present but excluded by the raw pattern belong to another dataset.
+            expected -= present - listed_urls
+            if not links or len(links) * 2 < len(expected):
                 failed.append(
                     f"{listing['url']}: the page lists {len(links)} file(s) and the manifest has "
                     f"{len(expected)} matching files. The page or the pattern is probably broken"

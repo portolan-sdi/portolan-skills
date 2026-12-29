@@ -499,3 +499,28 @@ def test_listing_pattern_can_exclude_a_codebook(manifest, site, tool):
     manifest.write_text(json.dumps(data))
     assert tool.main(["record", str(manifest)]) == tool.SAME
     assert tool.main(["check", str(manifest)]) == tool.SAME
+
+
+def test_listing_with_no_matching_links_cannot_pass(manifest, site, tool):
+    listing(site, manifest, "abcd")
+    doc = json.loads(manifest.read_text())
+    doc["listing"]["pattern"] = "WRONG-PATTERN"
+    manifest.write_text(json.dumps(doc))
+    assert tool.main(["check", str(manifest)]) == tool.FAILED
+
+
+def test_listing_ignores_homepage_and_invalid_links(manifest, site, tool):
+    listing(site, manifest, "abcd")
+    status, body, headers = site["/list"]
+    site["/list"] = (status, body + f'<a href="{site["base"]}">Home</a><a href="//[">bad</a>'.encode(), headers)
+    assert tool.main(["check", str(manifest)]) == tool.SAME
+
+
+def test_listing_directory_does_not_make_unrelated_link_match(manifest, site, tool):
+    listing(site, manifest, "abcd")
+    doc = json.loads(manifest.read_text())
+    doc["listing"] = {"url": site["base"] + "/roads_data/", "pattern": r"/r1/\w+\.zip|roads_.*[.]zip"}
+    manifest.write_text(json.dumps(doc))
+    _, body, _ = site["/list"]
+    put(site, "/roads_data/", body + b'<a href="rivers.zip">unrelated</a>')
+    assert tool.main(["check", str(manifest)]) == tool.SAME
