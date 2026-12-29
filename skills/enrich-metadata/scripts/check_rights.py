@@ -15,9 +15,10 @@ the collection hosts. The fields are described in reference/rights.md.
 A file counts as hosted when its href is relative or starts with a public
 URL of the catalog. The script reads that URL from the root `self` link.
 Pass --public-base when the catalog has no `self` link, and once more for
-each other address of your storage. When no URL is known, a collection that
-may only link to the data fails, because the script cannot tell your bucket
-from the publisher's.
+each other address of your storage. A collection that may only link to data
+needs a base for every scheme used by its data links. HTTP and HTTPS count as
+one scheme. If you have no storage of that scheme, declare it with
+--no-storage SCHEME (for example, --no-storage s3).
 
 A data file counts whatever its role says, and so do tiles behind a
 `rel: pmtiles` link and files named by `partition:glob`. Styles, thumbnails, documents, and the
@@ -138,7 +139,7 @@ def collection_files(collection_file: Path) -> list[str]:
     return found
 
 
-def check(rights: object, files: list[str], bases: tuple[str, ...] = ()) -> list[str]:
+def check(rights: object, files: list[str], bases: tuple[str, ...] = (), no_storage: tuple[str, ...] = ()) -> list[str]:
     if not rights:
         return ["no `rights` block in .portolan/metadata.yaml"]
     if not isinstance(rights, dict):
@@ -176,11 +177,11 @@ def check(rights: object, files: list[str], bases: tuple[str, ...] = ()) -> list
         problems.append(f"decision must be one of {', '.join(DECISIONS)}, not {value!r}")
     hosted = [f for f in files if same_storage(f, bases)]
     known_schemes = {address_parts(base)[0] for base in bases}
-    unknown_schemes = {address_parts(f)[0] for f in files if is_absolute(f) and not same_storage(f, bases)} - known_schemes
+    unknown_schemes = {address_parts(f)[0] for f in files if is_absolute(f) and not same_storage(f, bases)} - known_schemes - set(no_storage)
     if value in LINK_ONLY and unknown_schemes:
         problems.append(
             f"decision is {value}, but the catalog has no public base for {', '.join(sorted(unknown_schemes))} addresses. "
-            "Pass --public-base for each address scheme so the script can tell your files from the publisher's"
+            "Pass --public-base for each address scheme, or use --no-storage for a scheme where you have no storage"
         )
     if value in LINK_ONLY and hosted:
         shown = ", ".join(hosted[:3]) + (f" and {len(hosted) - 3} more" if len(hosted) > 3 else "")
@@ -212,9 +213,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("catalog", type=Path)
     parser.add_argument("--public-base", action="append", default=[], metavar="URL")
+    parser.add_argument("--no-storage", action="append", default=[], metavar="SCHEME",
+                        help="declare that the catalog has no storage using this URL scheme")
     args = parser.parse_args(argv)
     named = [b.strip().rstrip("/") + "/" for b in args.public_base if b.strip()]
     bases = tuple(dict.fromkeys([*named, *filter(None, [public_base(args.catalog)])]))
+    no_storage = tuple("https" if scheme.lower() in ("http", "https") else scheme.lower() for scheme in args.no_storage)
+    if any(not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme) or scheme == "file" for scheme in no_storage):
+        parser.error("--no-storage needs a remote URL scheme")
+    if set(no_storage) & {address_parts(base)[0] for base in bases}:
+        parser.error("--no-storage conflicts with a public base of the same scheme")
 
     collections = sorted(args.catalog.rglob("collection.json"))
     if not collections:
@@ -232,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
                 problems = [f"cannot read {meta.name}: {exc}"]
         if not problems:
             try:
-                problems = check(rights, collection_files(path), bases)
+                problems = check(rights, collection_files(path), bases, no_storage)
             except (TypeError, ValueError, AttributeError) as exc:
                 problems = [f"cannot check collection data: {exc}"]
         for problem in problems:

@@ -308,3 +308,15 @@ def test_legacy_items_link_to_mirror_is_exempt(tmp_path, capsys):
 @pytest.mark.parametrize("url", ["https://DATA.EXAMPLE.ORG/city/parcels/p.parquet", "https://data.example.org/%63ity/parcels/p.parquet", "//data.example.org/city/p.parquet"])
 def test_equivalent_storage_urls_are_hosted(tmp_path, capsys, url):
     assert problems(capsys, build(tmp_path, LINKED, href=url), *BASE)[0] == 1
+
+
+def test_linked_publisher_scheme_can_be_declared_absent(tmp_path, capsys):
+    catalog = build(tmp_path, LINKED, href="s3://publisher-bucket/data.parquet")
+    assert problems(capsys, catalog, *BASE, "--no-storage", "s3")[0] == 0
+
+
+def test_conflicting_storage_arguments_are_rejected(tmp_path):
+    catalog = build(tmp_path, LINKED, href=UPSTREAM)
+    with pytest.raises(SystemExit) as exc:
+        cr.main([str(catalog), *BASE, "--no-storage", "https"])
+    assert exc.value.code == 2
