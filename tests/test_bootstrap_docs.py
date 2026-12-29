@@ -1,0 +1,95 @@
+"""Run the SQL that the portolan-bootstrap reference files show."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import duckdb
+import pytest
+
+REFERENCE = Path(__file__).resolve().parent.parent / "skills/portolan-bootstrap/reference"
+
+
+def sql(page: str, contains: str) -> str:
+    blocks = re.findall(r"```sql\n(.*?)```", (REFERENCE / page).read_text(), re.DOTALL)
+    [block] = [b for b in blocks if contains in b]
+    return block
+
+
+@pytest.fixture
+def con(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return duckdb.connect()
+
+
+def write(con, path: str, query: str) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    con.execute(f"COPY ({query}) TO '{path}'")
+
+
+@pytest.fixture
+def layers(con):
+    for year in (2012, 2013):
+        write(con, f"raw/landuse_{year}.parquet", f"SELECT i AS parcel_id, 'A' AS use_code, {year}.0 AS area_m2 FROM range(3) t(i)")
+    return con
+
+
+def slices(rows: list[tuple]) -> None:
+    lines = ["file,year,source_rows", *(",".join(map(str, r)) for r in rows)]
+    Path("slices.csv").write_text("\n".join(lines) + "\n")
+
+
+def test_yearly_layers_become_one_table(layers):
+    slices([("raw/landuse_2012.parquet", 2012, 3), ("raw/landuse_2013.parquet", 2013, 4)])
+    different = layers.execute(sql("collection-layout.md", "CREATE TABLE slices")).fetchall()
+    assert different == [(2013, 4, 3)]
+    columns = [r[0] for r in layers.execute("DESCRIBE FROM 'landuse.parquet'").fetchall()]
+    assert columns == ["parcel_id", "use_code", "area_m2", "year"]
+    query = sql("collection-layout.md", "Always filter on year").replace("2023", "2012")
+    assert layers.execute(query).fetchall() == [("A", 3 * 2012.0 / 1e6)]
+
+
+@pytest.mark.parametrize("second_year", [2012, ""])
+def test_a_repeated_or_missing_year_stops_the_build(layers, second_year):
+    slices([("raw/landuse_2012.parquet", 2012, 3), ("raw/landuse_2013.parquet", second_year, 3)])
+    with pytest.raises(duckdb.Error, match="same year"):
+        layers.execute(sql("collection-layout.md", "CREATE TABLE slices"))
+
+
+@pytest.fixture
+def tracts(con):
+    rows = "SELECT i AS geoid, i % 2 AS county_geoid, 250 AS population, 'R' AS land_use FROM range(4) t(i)"
+    write(con, "source/tracts.parquet", rows)
+    write(con, "tracts.parquet", rows)
+    write(con, "counties.parquet", "SELECT i AS geoid FROM range(2) t(i)")
+    write(con, "land_use_codes.csv", "SELECT 'C' AS code")
+    return con
+
+
+def test_the_build_check_template_passes_and_reports(tracts):
+    tracts.execute(sql("build-checks.md", "CREATE TABLE checks"))
+    result = {r["name"]: r for r in json.loads(Path("build-checks.json").read_text())}
+    assert len(result) == 5
+    assert result["rows with an unknown land-use code"]["found"] == 4
+    assert [n for n, r in result.items() if not r["passed"]] == ["rows with an unknown land-use code"]
+
+
+def test_the_build_check_template_stops_on_a_lost_row(tracts):
+    write(tracts, "source/tracts.parquet", "SELECT i AS geoid FROM range(5) t(i)")
+    with pytest.raises(duckdb.Error, match="failed: row count equals the source"):
+        tracts.execute(sql("build-checks.md", "CREATE TABLE checks"))
+    assert Path("build-checks.json").exists()
+
+
+def test_lost_and_repeated_ids_are_found_across_partitions(con):
+    write(con, "source.parquet", "SELECT i AS id FROM range(4) t(i)")
+    write(con, "parts/p=0/a.parquet", "SELECT unnest([0, 1]) AS id")
+    write(con, "parts/p=1/a.parquet", "SELECT unnest([1, 2]) AS id")
+    found = con.execute(sql("build-checks.md", "FULL JOIN")).fetchall()
+    assert found == [(1, 1, 2), (3, 1, 0)]
+
+
+def test_the_memory_settings_are_accepted(con):
+    con.execute(sql("large-builds.md", "memory_limit").replace("/data/duckdb-tmp", "tmp"))

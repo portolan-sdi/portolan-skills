@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["duckdb>=1.2"]
+# dependencies = ["duckdb==2.0.0"]
 # ///
 """Collect a publisher's column definitions and compare them with the data.
 
