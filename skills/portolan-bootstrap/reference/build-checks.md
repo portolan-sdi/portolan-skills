@@ -87,6 +87,20 @@ WHERE ST_Area(ST_Intersection(a.geometry, b.geometry))
 
 When the tiles of the source overlap, give each feature to the tile that contains a point inside it (`ST_PointOnSurface`), and keep one copy. Publish the number of copies that you removed.
 
+## The index of items
+
+`items.parquet` must have one row for each item. This query returns the ids that are in only one of the two, or more than once in the index:
+
+```sql
+WITH i AS (SELECT id FROM read_json('scenes/*/*.json', columns = {id: 'VARCHAR'})),
+  p AS (SELECT id, count(*) AS n FROM 'scenes/items.parquet' GROUP BY id)
+SELECT i.id AS item, p.id AS row_in_index, p.n
+FROM i FULL JOIN p ON i.id = p.id
+WHERE p.n IS DISTINCT FROM 1 OR i.id IS NULL;
+```
+
+When it returns a row, make the index again with `portolan stac-geoparquet`.
+
 ## Compare an export with its service
 
 A bulk export can be older than the service, or can stop at a row limit. Ask the service for its count with the same filter as the export. For ArcGIS:

@@ -27,6 +27,31 @@ Such a collection SHOULD also publish `items.parquet` in the collection root (PO
 
 `portolan add` in portolan-cli 0.10.0 refuses a single COG beside `collection.json` and asks for `collection/item/`. PORTO-CORE-072 describes the collection-level layout. For a collection with one COG, write the asset by hand and check it with `rashid`.
 
+### Tables with no geometry
+
+`portolan add` refuses a Parquet file with no geometry until this setting is in `.portolan/config.yaml` at the root of the catalog:
+
+```yaml
+tabular:
+  enabled: true
+```
+
+portolan-cli 0.10.0 has a fault with these tables. In a mirror, the first `add --force` that finds a `source_url` writes the `via` link. The next `add --force` stops with `STACError: Relative path ../catalog.json encountered without owner "self" link set`, and `add . --force` stops for the whole catalog. To apply new metadata, remove the link first. `add` writes it again from `source_url`:
+
+```bash
+jq '.links |= map(select(.rel != "via"))' prices/collection.json > /tmp/collection.json
+mv /tmp/collection.json prices/collection.json
+portolan add . --force
+```
+
+Do this for each collection of plain tables. If you wrote a second `via` link by hand, add it again afterwards. `add . --pmtiles` and `add .` without `--force` do not have the fault.
+
+The README that portolan-cli 0.10.0 generates for such a table shows a GeoPandas example, which stops because the file has no geometry. The `examples` key of `metadata.yaml` does not replace it. Change the example to pandas after each `portolan readme`, in the script that builds the catalog:
+
+```bash
+perl -pi -e 's/geopandas as gpd/pandas as pd/; s/gdf/df/g; s/gpd\./pd./' prices/README.md
+```
+
 ## Make an inventory of the source layers
 
 Before you decide on collections, list every source layer in one table that you commit with the build. Give each layer an id made from the resource and the layer name, because two packages can hold layers with the same name:
@@ -60,7 +85,7 @@ Combine layers into one collection when they have the same columns, the same geo
 
 ### Example: twelve yearly layers
 
-A service has the layers `landuse_2012` to `landuse_2023`, with the same three columns. `slices.csv` has the columns `file`, `year`, and `source_rows`, where `source_rows` is the count that the service reported:
+A service has the layers `landuse_2012` to `landuse_2023`, with the same three columns. `slices.csv` has the columns `file`, `year`, and `source_rows`, where `source_rows` is the count that the service reported. The join in the third statement drops a file that is not in the list, so the second statement compares the list with the files first:
 
 ```sql
 CREATE TABLE slices AS SELECT * FROM read_csv('slices.csv');
@@ -69,6 +94,15 @@ CREATE TABLE slices AS SELECT * FROM read_csv('slices.csv');
 SELECT CASE WHEN count(*) <> count(DISTINCT year)
   THEN error('two layers have the same year, or a year is missing') END
 FROM slices;
+
+-- Stops the build when a file is not in the list, or a listed file is not on disk.
+SELECT CASE WHEN count(*) > 0
+  THEN error('not in both places: ' || string_agg(file, ', ')) END
+FROM (
+  SELECT coalesce(g.file, s.file) AS file
+  FROM glob('raw/landuse_*.parquet') g FULL JOIN slices s USING (file)
+  WHERE g.file IS NULL OR s.file IS NULL
+);
 
 COPY (
   SELECT d.* EXCLUDE (filename), s.year

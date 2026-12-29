@@ -11,6 +11,8 @@ This skill takes a data source to a published catalog. It gives the order of the
 
 If a catalog or a published dataset already exists and the job is to bring it into compliance, use the `portolan-migrate` skill. It audits what is there and repairs it in place.
 
+Before you start, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill portolan-bootstrap` to see which tools are missing. `SKILL` is the directory of this skill.
+
 ## The goal
 
 A finished catalog meets three standards. Someone who has never seen the data can decide in one screen whether to trust it. An agent can write a correct query on the first try. Every collection renders a readable map the moment it opens.
@@ -127,7 +129,7 @@ Read [Lay out the collections](reference/collection-layout.md) before you add a 
 
 The `portolan-cli` skill is the full reference. `portolan <cmd> --help` is the source for flags. When the data does not fit in memory, or the catalog has hundreds of collections, read [Build large catalogs](reference/large-builds.md) first.
 
-**Set the defaults.** Create the root `.portolan/metadata.yaml` if it does not exist, and fill in `contact`, `license`, and `providers`. A collection inherits each value that its own file does not set, and `add` stops when it finds no license.
+**Set the defaults.** Fill in `contact`, `license`, and `providers` in the root `.portolan/metadata.yaml`. A collection inherits each value that its own file does not set, and `add` stops when it finds no license. `portolan init` already wrote the file. In a repository, create it:
 
 ```bash
 portolan metadata init --no-recursive
@@ -137,8 +139,15 @@ portolan metadata init --no-recursive
 
 ```bash
 portolan extract arcgis "<URL>" . --dry-run
-portolan extract arcgis "<URL>" .
 ```
+
+Show the result at the **discovery** checkpoint. After the user agrees, run the extraction:
+
+```bash
+portolan extract arcgis "<URL>" . --auto --license <LICENSE_ID>
+```
+
+Without `--auto`, the command asks a question and stops when nobody can answer it. It does not read the license from `metadata.yaml`, so give the license here too.
 
 **Or create them from files** that you already put in collection directories:
 
@@ -149,17 +158,21 @@ portolan check --fix
 portolan add .
 ```
 
-**Then give each collection its own metadata.** The first command writes an empty `metadata.yaml` for each collection. Fill it in as Step 5 describes before you run the others:
+`add` refuses a table with no geometry until you change a setting, and portolan-cli 0.10.0 has a fault with such tables. Read [Tables with no geometry](reference/collection-layout.md#tables-with-no-geometry) before you add one.
+
+When `add` finds a Parquet file larger than 2 GB and there is no terminal, it splits the file into partitions and does not ask. Set `partitioning.enabled: false` in `.portolan/config.yaml` when you do not want this.
+
+**Then give each collection its own metadata.** The first command writes a `metadata.yaml` for each collection that has none. Fill it in as Step 5 describes before you run the others:
 
 ```bash
 portolan metadata init
-portolan add . --force --pmtiles --stac-geoparquet
+portolan add . --force --stac-geoparquet
 portolan readme
 ```
 
-Without `--force`, `add` skips unchanged files and does not apply your edits. Run the last two commands again each time you edit `metadata.yaml`. In portolan-cli 0.10.0, `add --force` stops with a `STACError` on a mirror collection that holds a plain table with no geometry. For such a collection, write `<collection>/.portolan/metadata.yaml` by hand before the first `add`.
+Without `--force`, `add` skips unchanged files and does not apply your edits. Run the last two commands again each time you edit `metadata.yaml`. Do not make tiles yet, because the user approves the style plan first.
 
-While you build, check the metadata without reading all the data again. Run the full check once before you publish:
+While you build, check the metadata without reading all the data again. Run the full check once before you publish. `git-backed-catalog` installs rashid in the repository. Without a repository, install it once with `uv tool install 'rashid>=0.5.2,<0.6.0'`:
 
 ```bash
 portolan check --data-scope local
@@ -178,7 +191,14 @@ Add the links that let a reader open the data, find the repository, and report a
 
 ## Step 6: Make the styles, tiles, and thumbnails
 
-Use the `portolan-styles` skill before you tile, because the tiles must hold the columns that the styles use. It ends with a [style plan](../portolan-styles/SKILL.md#checkpoint-style-plan) for the user to approve.
+1. Use the `portolan-styles` skill to measure the data and to write the [style plan](../portolan-styles/SKILL.md#checkpoint-style-plan). Stop at the **style plan** checkpoint. The plan comes before the tiles, because the tiles must hold the columns that the styles use.
+2. Make the tiles after the user approves the plan. The command needs tippecanoe on your `PATH`, and stops with `PRTLN-PMT002` when it is missing:
+
+   ```bash
+   portolan add . --pmtiles
+   ```
+
+3. Write the styles into each collection's `styles/` directory. The tiling writes a one-color `styles/default.json`, so put your main style in its place. Check the styles with the `portolan-styles` skill. Then run `portolan add .` again to register them.
 
 Then always use the `portolan-thumbnails` skill. The thumbnails that `portolan add` makes are placeholders.
 
@@ -197,12 +217,14 @@ Open each collection in the data browser and look at it. Most defects in a new c
    portolan check
    ```
 
-5. **Grade the local catalog** with the `catalog-grader` skill. Its script compares every legend with the data and tests every link. `SKILL` is the directory of this skill. Give the script the address that the catalog will have, as [Grade a catalog before you publish](../catalog-grader/SKILL.md#grade-a-catalog-before-you-publish) describes:
+5. **Grade the local catalog** with the `catalog-grader` skill. Its script compares every legend with the data and tests every link. Give the script the address that the catalog will have, as [Grade a catalog before you publish](../catalog-grader/SKILL.md#grade-a-catalog-before-you-publish) describes. For a git-backed catalog, add `--repo` with the root of the repository. `OUT` is a directory outside the repository:
 
    ```bash
    uv run "$SKILL/../catalog-grader/scripts/collect_facts.py" . \
-     --base-url "<PUBLIC_BASE_URL>" --registry-submission --out ../facts
+     --base-url "<PUBLIC_BASE_URL>" --registry-submission --out "$OUT"
    ```
+
+   In `facts.json`, look at three fields of each catalog and collection. `navigation_links_missing` must be empty, except for `vcs` and `issues` when there is no repository. `raw_host_links` must be empty. `items.agree` must not be `false`. Correct the catalog when they differ.
 
 6. **Use the catalog as a reader would**, with the `reading-portolan` skill. Run the queries you wrote into `AGENTS.md`, and fix the documentation when one of them does not run.
 
@@ -212,7 +234,7 @@ Stop at the **quality control** checkpoint.
 
 For a repository, follow [Uploading the data](../git-backed-catalog/SKILL.md#uploading-the-data). Upload the data first and the metadata after it, so that no link points to a file that is not there yet. Do not use `portolan push` in a repository that publishes with its own scripts.
 
-For a bucket without a repository, run `portolan push --dry-run`, show the result, and then run `portolan push`. For Source Cooperative, use the `sourcecoop` skill in both cases.
+For a bucket without a repository, run `portolan push <DESTINATION> --dry-run`, show the result, and then run the command without `--dry-run`. For Source Cooperative, use the `sourcecoop` skill in both cases.
 
 Check two settings before the first push to a bucket the user controls. On Source Cooperative, follow the `sourcecoop` skill instead.
 
@@ -222,8 +244,10 @@ Check two settings before the first push to a bucket the user controls. On Sourc
 After the upload, run the validator on the published address, and grade the published catalog:
 
 ```bash
-portolan check --live --url "<PUBLISHED_URL>"
+portolan check --live --url "<PUBLIC_BASE_URL>"
 ```
+
+The address starts with `https` and has no `catalog.json` at the end. When the probe cannot reach the host, the command prints `PTL-LIV-000` as a warning and exits with 0, so read the output.
 
 The probe covers your host and skips upstream hosts you do not control. A range or CORS finding on a host the user controls is a setting on that host. Fix it from the provider's documentation, then run the live check again.
 
@@ -235,7 +259,7 @@ Stop at each of these. Show what the second column lists, and wait for the answe
 
 | Checkpoint | Present | Ask |
 |---|---|---|
-| Research findings | The result of the search for existing copies, with its date. The candidates, one line each, and which ones you would drop as duplicative or low-value. Columns you decoded, with the source for each, and columns that remain opaque. Estimated feature counts, size, and time. The mirror path, the probe evidence, and the expected maintenance cost. The optional `upstream-gaps.md` report. | Proceed with this set? |
+| Research findings | The result of the search for existing copies, with its date and the hash of the list that you searched. The candidates, one line each, and which ones you would drop as duplicative or low-value. Columns you decoded, with the source for each, and columns that remain opaque. Estimated feature counts, size, and time. The mirror path, the probe evidence, and the expected maintenance cost. The optional `upstream-gaps.md` report. | Proceed with this set? |
 | License and contact | What the source states, and where it says it. The proposed decision to republish, the producer, and the attribution. | May we republish this? Confirm the license, host name, and url or email |
 | Repository and destination | Proposed owner, name, and visibility of the repository. Storage options, CORS state, access-logging state. | Create the repository? Where should the data go? Turn on access logging? |
 | Discovery | Layer or file count, feature estimates, size, time, warnings | Proceed with extraction? |
@@ -249,6 +273,7 @@ Stop at each of these. Show what the second column lists, and wait for the answe
 | Situation | Action |
 |---|---|
 | Layer fails extraction | Warn inline, continue, summarize at end |
+| Collection of more than 100,000 features | Warn the user about the time and memory before you convert or tile it |
 | Missing CRS | Flag it, ask the user whether it is critical |
 | Credentials invalid | Stop and help the user fix it |
 | Mixed languages in source metadata | Checkpoint and ask which is primary |

@@ -14,7 +14,7 @@ Each collection keeps its human-written metadata in `.portolan/metadata.yaml`. T
 | Title, description, and keywords from a portal record | Steps 1 to 3 below |
 | `license` and `rights` | [reference/rights.md](reference/rights.md) |
 | `providers`, `source_url`, and links to the source | [Providers and sources](#providers-and-sources) |
-| `table:columns` | [reference/columns.md](reference/columns.md) |
+| Column descriptions, which go in `table:columns` in `collection.json` and not in this file | [reference/columns.md](reference/columns.md) |
 | `known_issues` | [Known issues](#known-issues) |
 | Dates | [Dates](#dates) |
 | `processing_notes` | [Processing notes](#processing-notes) |
@@ -23,7 +23,7 @@ If the service already supplied a title and a description, start at the row that
 
 `portolan extract arcgis` and `portolan extract wfs` read metadata from the service. A Carto table, a file URL, or a Socrata dataset has no such metadata. The description, license, and producer are in a portal record somewhere else. This skill finds that record and maps its values to the collection's `.portolan/metadata.yaml`.
 
-Set `SKILL` to this skill's directory once per session.
+Set `SKILL` to this skill's directory once per session. To see which tools are missing, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill enrich-metadata`.
 
 ## Step 1: Get the portal's records
 
@@ -127,6 +127,16 @@ Validate the file, and then apply it with `portolan add --force`, as the [build 
 portolan metadata validate parcels --no-recursive
 ```
 
+`portolan metadata init` writes `contact` and `license` with empty values, and the validation fails on them. A collection inherits only the keys that its own file does not have. Delete each empty key that has a value in a parent's `metadata.yaml`.
+
+**Never edit a README by hand.** `portolan readme` generates it from this file and replaces your changes. Edit `metadata.yaml`, and then run the command again. A README must state where the data came from (PORTO-CORE-063). That section comes from `source_url` and `processing_notes`, so fill in both.
+
+In the root README, portolan-cli 0.10.0 puts the name of the catalog's own directory in front of each link to a collection, so the links do not work. Correct them after each run, in the script that builds the catalog. For a catalog in a directory named `catalog`:
+
+```bash
+perl -pi -e 's|\]\(catalog/|](|' README.md
+```
+
 ## Providers and sources
 
 The spec derives whether a catalog is official or a mirror from `providers`. Every collection MUST list `providers` with at least one `producer` and exactly one `host`, listed last (PORTO-CORE-046, PORTO-CORE-047). The host MUST have a `url` or an `email` (PORTO-CORE-051). When producer and host differ, the collection is a mirror. A mirror MUST have a `via` link of type `text/html` to the original source (PORTO-CORE-053) and a top-level `updated` field set to the time of the sync (PORTO-CORE-057).
@@ -141,6 +151,8 @@ Declare the providers and the source in `.portolan/metadata.yaml`. The CLI write
 | `host` | Whoever runs this catalog, as [core.md](https://github.com/portolan-sdi/portolan-spec/blob/v0.3.0/specs/portolan/core.md#providers) defines it | The storage company, or the third-party bucket that the assets point to |
 
 STAC has no role for a distributor. When an organization such as Zenodo or a national geoportal passed the data on, make it a `processor` if it changed the data. Otherwise name it in `processing_notes` and link to it.
+
+**When research does not name the producer, ask the user.** Do not guess, and do not put the portal in its place.
 
 Give each organization one entry and one link, and spell its name the same way in every collection. Validators compare names to decide whether a catalog is a mirror. When only the assets point to the publisher's bucket, the host is still whoever runs this catalog. Ask the user who that is. Do not infer it from the bucket's address.
 

@@ -17,11 +17,11 @@ This pattern is useful for three reasons:
 
 See the [git-backed catalogs guidance](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/git-backed-catalogs.md) for the background and tradeoffs. The specification is ground truth. `rashid` implements it.
 
-Pick the mode that matches what the user asked for.
+Pick the mode that matches what the user asked for. To see which tools are missing, run `uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill git-backed-catalog`, where `SKILL` is the directory of this skill.
 
 ## Catalog navigation
 
-Apply the [navigation contract](../portolan-bootstrap/reference/catalog-navigation.md) in the repository's generator and checks. Replace the template's root `vcs` and `issues` placeholders.
+Apply the [navigation contract](../portolan-bootstrap/reference/catalog-navigation.md) in the repository's generator and checks. Replace the template's root `vcs` and `issues` placeholders. When you register the catalog, the registry checks that both links are public and that the repository holds the same catalog. [Link your repository and issue tracker](https://github.com/portolan-sdi/portolan-registry#link-your-repository-and-issue-tracker) has the rule, and the fields for a catalog that is not on the default branch.
 
 ## Mode A: create a new git-backed catalog
 
@@ -75,11 +75,28 @@ python3 -m venv .venv
 .venv/bin/rashid --version
 ```
 
+`tests/test_stac_valid.py` needs `stac-node-validator`. When it is missing, the test fails and prints the command that installs it. Run `source .venv/bin/activate` before `python3 tests/run_all.py`, because the tests look for `rashid` on your `PATH`.
+
 The template's `catalog.json` declares an older schema version. The first `portolan add` replaces it with the version that portolan-cli supports. If you write the collections without the CLI, set it yourself (PORTO-CORE-006).
 
 ### Adding a collection
 
-Data files do not belong in git. The `.gitignore` already blocks common data formats, so you can build inside `catalog/<collection>/` with `portolan add`, and git takes only the metadata. The relative asset links then work both on your disk and in the bucket. If you build the data somewhere else, upload it and write STAC that references it by public URL.
+Data files do not belong in git. The template's `.gitignore` blocks the formats that a catalog publishes, such as `.parquet`, `.pmtiles`, and `.tif`. You can therefore build those files inside `catalog/<collection>/` with `portolan add`. The relative asset links then work both on your disk and in the bucket. If you build the data somewhere else, upload it and write STAC that references it by public URL.
+
+Keep the raw downloads out of `catalog/`. The `.gitignore` does not block GeoJSON, CSV, FlatGeobuf, FileGDB, or the `.dbf` and `.shx` parts of a shapefile, and `tools/publish.py` publishes every file under `catalog/` whose path has no dot name in it. Put them in `sources/` at the root of the repository, which git ignores, and convert them into the collection:
+
+```bash
+gpio convert geoparquet sources/parcels.shp catalog/parcels/parcels.parquet
+```
+
+Before each commit and each publish, list what would go out. The first command shows the files that git would add. The second counts every file that `tools/publish.py` would publish, by extension, because its own dry run stops after 20 names:
+
+```bash
+git add --dry-run catalog
+find catalog -type f -not -path '*/.*' | sed 's/.*\.//' | sort | uniq -c
+```
+
+The first list must hold only metadata, documents, styles, and images. The second list can also hold the data formats that you publish.
 
 Each collection directory contains `collection.json`, `AGENTS.md`, and `README.md` (PORTO-CORE-005). The `AGENTS.md` link is `rel: agents` and the `README.md` link is `rel: describedby`, both `type: text/markdown` (PORTO-CORE-061, PORTO-CORE-062). The root's `child` link has `type: application/json` and a `title` (PORTO-CORE-033, PORTO-CORE-039). PORTO-CORE-023 and PORTO-CORE-087 cover absolute asset hrefs.
 
@@ -100,11 +117,11 @@ python3 tools/upload_data.py --confirm  # upload; needs AWS credentials
 
 Its change detection compares a multipart object by size alone. Pass `--force` after you replace a file with one of the same size.
 
-Upload the data before you publish the metadata, so that no published link points to a missing file. When the data is inside `catalog/`, `tools/publish.py` on the same computer lists the data files too. A fresh clone, such as CI, has no data files and publishes only the metadata.
+Upload the data before you publish the metadata, so that no published link points to a missing file. When the data is inside `catalog/`, `tools/publish.py` on the same computer lists the data files too, whatever their format. A fresh clone, such as CI, has no data files and publishes only the metadata.
 
 ### Stop a publish that has no licence decision
 
-Add `check_rights.py` from the `enrich-metadata` skill to `tools/`, and run it on `catalog/` in CI and before each publish. It fails when a collection has no recorded decision to republish. [Record the licence and the decision to republish](../enrich-metadata/reference/rights.md) describes the record.
+Add `check_rights.py` from the `enrich-metadata` skill to `tools/`, and run it on `catalog/` in CI and before each publish, with `--public-base` set to the `public_base` of `catalog.publish.yaml`. It fails when a collection has no recorded decision to republish. [Record the licence and the decision to republish](../enrich-metadata/reference/rights.md) describes the record.
 
 ### Decide how metadata reaches the bucket
 

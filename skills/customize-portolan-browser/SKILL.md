@@ -30,6 +30,10 @@ This skill changes the user interface only.
 
 ## Inputs you must have
 
+To see which tools are missing, run
+`uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill customize-portolan-browser`,
+where `SKILL` is the directory of this skill.
+
 Ask for any input you do not have. Do not invent a catalog. Do not pick an unrelated browser
 version. Do not infer the publisher from weak evidence.
 

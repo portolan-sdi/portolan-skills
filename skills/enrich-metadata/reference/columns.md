@@ -2,6 +2,16 @@
 
 `table:columns` is where researched meaning lands (PORTO-FMT-046). A coded column copied through with no decoded meaning is unfinished work, whether or not the catalog validates. `MATERIAL` described as "material" adds nothing.
 
+Write each description in `table:columns` in the collection's `collection.json`, after the first `portolan add`:
+
+```json
+"table:columns": [
+  {"name": "DIAM_IN", "type": "int32", "description": "Nominal inside diameter of the pipe, in inches."}
+]
+```
+
+`add --force` keeps the descriptions, and `portolan readme` prints them. portolan-cli 0.10.0 ignores column descriptions in `metadata.yaml` and gives no warning.
+
 Each description must come from a source that you can name, or from a calculation that you ran. [Record the source of every claim](../../portolan-bootstrap/SKILL.md#record-the-source-of-every-claim) gives the rule.
 
 ## Collect the definitions

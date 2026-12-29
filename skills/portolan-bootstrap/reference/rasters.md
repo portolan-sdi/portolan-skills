@@ -55,7 +55,7 @@ When you say that a converted file has the same values as its source, publish th
 uv run "$SKILL/scripts/compare_rasters.py" source.tif converted.tif > source.check.json
 ```
 
-The script compares the size, transform, CRS, data type, nodata value, and colour table. It counts the pixels that differ in each band and records the GDAL checksum of both files. It also reads each overview level, because an overview that was copied from the source can be wrong while the full raster is right. It exits with 1 when it finds a difference.
+The script compares the size, transform, CRS, data type, nodata value, colour table, scale, and offset. It also finds band names and units that the conversion lost or changed. It counts the pixels whose value or mask differs in each band, and records the GDAL checksum of both files. It also reads each overview level, because an overview that was copied from the source can be wrong while the full raster is right. It exits with 1 when it finds a difference.
 
 - Commit the result, and generate the sentence in the README from it.
 - Record the encoder and its version in `processing:software`. Record what you checked in `processing:lineage`.
@@ -94,6 +94,6 @@ export GDAL_HTTP_LOW_SPEED_LIMIT=1000            # cancel a request slower than 
 export GDAL_HTTP_LOW_SPEED_TIME=30               # when it stays that slow for 30 seconds
 ```
 
-Remove `GDAL_DISABLE_READDIR_ON_OPEN` when the raster depends on a sidecar file, such as `.ovr`, `.aux.xml`, or `.tfw`. With this setting, GDAL ignores them without a warning.
+When the raster depends on a sidecar file, such as `.ovr`, `.aux.xml`, or `.tfw`, change both of the first two settings. Remove `GDAL_DISABLE_READDIR_ON_OPEN`, and add the extension of the sidecar file to `CPL_VSIL_CURL_ALLOWED_EXTENSIONS`, such as `.tif,.tiff,.vrt,.ovr`. Each setting alone makes GDAL ignore the file without a warning.
 
 A server can answer a range request with status 206 and too few bytes. The retry settings do not catch every such case, and GDAL can return an error for one block in the middle of a long job. Run the whole read of that file again. Do not continue from the block that failed.

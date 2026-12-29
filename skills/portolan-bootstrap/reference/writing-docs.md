@@ -1,6 +1,6 @@
 # Write descriptions and AGENTS.md
 
-The [documentation standards](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/documentation.md) say what each document contains. This page covers the mistakes that they do not. The README is generated from `metadata.yaml`, so its text belongs to the `enrich-metadata` skill.
+The [documentation standards](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/documentation.md) say what each document contains. This page covers the mistakes that they do not. The README is generated from `metadata.yaml`, so its text belongs to [`enrich-metadata`](../../enrich-metadata/SKILL.md#step-4-get-approval-and-write-the-file).
 
 ## Descriptions
 
@@ -18,6 +18,8 @@ Mention the agent guide in the prose with an inline `[AGENTS.md](AGENTS.md)` lin
 Call the browser page the "data browser" or the "interactive data page". It is not an "interactive map". It is also where a reader downloads the data. The same page shows the license, the schema, and the outbound links.
 
 Do not link a collection description to itself.
+
+When the catalog is on Source Cooperative, a link for a person and a link for a program have different hosts. Take both from [Addresses for readers](../../sourcecoop/SKILL.md#addresses-for-readers).
 
 - **Describe the files that exist.** Generate the description of an item from its assets. A template that promises map tiles is wrong for each item that has only a data file.
 - **Leave out the state of the project.** "Draft" and "to be published next month" stay in the text long after they stop being true. Track the work in an issue.

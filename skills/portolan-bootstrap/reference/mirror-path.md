@@ -6,19 +6,26 @@ Do this during research, before you download or convert anything. First find out
 
 A project once converted 25.8 million road records, and then set the work aside because a better and current source already existed. Search these places by the name of the dataset, by the DOI of the data, and by the DOI of the paper that describes it:
 
-- the [Portolan registry](https://github.com/portolan-sdi/portolan-registry), which lists catalogs in `exports/catalogs.json`
+- the [Portolan registry](https://github.com/portolan-sdi/portolan-registry#catalog-index), which publishes one index of the collections in every registered catalog
 - [Source Cooperative](https://source.coop)
 - the publisher's own cloud bucket or STAC catalog
 
-This command searches the catalogs in the registry and prints the hash of the list that you searched:
+Download the index and keep its hash, so that your notes say which edition you searched:
 
 ```bash
-curl -fsSL -o catalogs.json \
-  https://raw.githubusercontent.com/portolan-sdi/portolan-registry/main/exports/catalogs.json
-sha256sum catalogs.json
-jq -r --arg q "land cover" '.links[] | select(.rel == "child")
-  | select((.title // "") | ascii_downcase | contains($q))
-  | "\(.title)  \(.href)"' catalogs.json
+curl -fsSL -O https://registry.portolan-sdi.org/v0.1/collections.parquet
+sha256sum collections.parquet
+```
+
+Then search it with DuckDB by title, DOI, and producer. The index holds DOIs in lowercase, with no `https://doi.org/` in front:
+
+```sql
+SELECT "portolan_registry:id" AS catalog, title, href, doi, producers
+FROM 'collections.parquet'
+WHERE title ILIKE '%land cover%'
+   OR doi = '10.0000/example'
+   OR list_contains(publication_dois, '10.0000/example-paper')
+   OR list_contains(producers, 'City of Example');
 ```
 
 Record the search in your research notes, and show it at the research checkpoint:
@@ -26,8 +33,8 @@ Record the search in your research notes, and show it at the research checkpoint
 ```yaml
 existing_copies:
   searched:
-    - place: Portolan registry, exports/catalogs.json
-      terms: ["land cover", "10.0000/example"]
+    - place: Portolan registry, collections.parquet
+      terms: ["land cover", "10.0000/example", "City of Example"]
       date: 2026-12-29
       snapshot_sha256: "the hash that the command printed"
       result: no match
@@ -37,7 +44,7 @@ existing_copies:
       caveat: covers the national network only
 ```
 
-A search with no match does not prove that no copy exists. A catalog can use another name or another language.
+A search with no match does not prove that no mirror exists. The index covers registered catalogs only, many of them declare no DOI, and a catalog can use another name or another language.
 
 An alternative is not an equivalent. Compare the exact edition, the area, the columns, and the terms before you write down the relation. When you compared only a sample, say so. When a current copy already meets the user's need, recommend that the user points to it, and put the effort into data that has no usable copy.
 

@@ -70,10 +70,17 @@ You collect the statements and propose a status and a decision. The person who r
 Run the check before every publish. In a git-backed catalog, run it in CI too:
 
 ```bash
-uv run "$SKILL/scripts/check_rights.py" ./catalog
+uv run "$SKILL/scripts/check_rights.py" ./catalog \
+  --public-base "https://data.example.org/city"
 ```
 
-It fails when a collection has no record, when the status is `unresolved`, when the decision is missing, or when a `not-allowed` or `linked-only` collection hosts data files. Each collection needs its own record. A record in a parent directory does not count, because a wrong licence usually comes from terms that were copied to every collection. Do not publish until the check passes.
+`--public-base` is the address that the catalog will have. The script uses it to tell your files from the publisher's. You can leave it out when the root `catalog.json` has an absolute `self` link. Give it once more for each other address of your storage, such as the `s3://` form.
+
+It fails when a collection has no record, when the status is `unresolved`, when the decision is missing, or when a `not-allowed` or `linked-only` collection hosts data files. A blank value, a placeholder such as `TODO`, and a date that is not a date count as missing. 
+
+The script knows a data file by its extension or media type, whatever role it has. Tiles behind a `rel: pmtiles` link count too. Styles, thumbnails, documents, and the `collection-mirror` index do not. A data dictionary in CSV or Excel form counts as data, so publish it as Markdown or PDF in a collection that may only link.
+
+Each collection needs its own record. A record in a parent directory does not count, because a wrong licence usually comes from terms that were copied to every collection. Do not publish until the check passes.
 
 To leave a collection out, remove it from the catalog and record the reason with the decision in your notes. Ask the user before you publish a list of layers that you left out, because the names of restricted layers can be sensitive.
 
