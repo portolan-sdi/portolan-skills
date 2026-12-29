@@ -215,31 +215,9 @@ Every Portolan Collection fails it with `'list' object has no attribute 'get'`. 
 
 ## Old styles usually need replacing
 
-An old catalog usually validates long before it communicates anything. One had 177 `styles/default.json` files containing **three distinct paint blocks** between them. Those blocks were a flat blue fill, a flat blue circle, and a flat blue line. No data-driven expressions at all. The source URL was a bare relative path with no `pmtiles://` prefix, so nothing loaded in MapLibre and every thumbnail came out monochrome.
+An old catalog often validates and still shows one flat color per collection. Look for the publisher's cartography before you design a style, because the catalog may already hold it. One catalog had data-driven styles in `styles/source.json` with no tile URL, and flat styles in `styles/default.json` with a URL. To merge the two was the most useful repair in that migration: the number of data-driven styles went from 0 to 90.
 
-The publisher's real cartography was already in the catalog, sitting in `styles/source.json`, 75 of them data-driven. Those files had **no `url` key at all**.
-
-The highest-leverage fix in that migration was one sentence: `source.json` has the semantics and `default.json` has the working source, so merge them. Combined with a re-harvest of the remaining SLDs from the WMS `GetStyles` endpoint, that took the catalog from 0 to 90 data-driven styles and from 3 to 68 distinct colours.
-
-So before writing any style of your own, look for cartography the catalog already contains or the publisher still serves. Read the styling rules and the legend rule in `portolan-bootstrap`, which apply unchanged here.
-
-Expect two conversion limits. The CLI's SLD converter handles categorical rules, where a filter is `PropertyIsEqualTo` and becomes a `match` expression. A graduated class-break SLD has a range filter instead, and the converter **skips those rules in silence**. There is no warning and no entry in the conversion report. Because of that silence, a choropleth degrades to a flat style that looks intentional. Where every rule is graduated, the converter reports the misleading `No valid symbolizers found in SLD rules`.
-
-Worse, a rule mixing equality with a range converts to something quietly wrong, because the filter search descends through the enclosing `And` and finds the equality alone.
-
-Those styles are frequently the publisher's most considered cartography. In one catalog 81 of 92 SLDs converted, and all 11 failures were choropleths. `reference/tools/sld_graduated.py` converts them to a `step` expression, which is also the form the browser can derive a legend from. Its output carries no source `url`. Run `reference/tools/fix_styles.py` after it, or the style will not load.
-
-### Defects no validator sees
-
-rashid does not parse style bodies. These appear only when you render, and `portolan-thumbnails` has the full detail:
-
-* `fill-opacity: 0.0`, which is invisible and valid.
-* `circle-color: #ffffff` against a white background.
-* A `symbol` layer with no `glyphs` endpoint, which crashes MapLibre GL Native outright.
-* `match` labels mixing types. MapLibre requires all-integer or all-string, so floats, or integers beside a string, return HTTP 400.
-* A `circle` layer on a polygon or line source with no `["geometry-type"]` filter. MapLibre draws it at every vertex. Each polygon or line then shows a ring of dots. Add `"filter": ["match", ["geometry-type"], ["Point", "MultiPoint"], true, false]`. `reference/tools/fix_styles.py` adds it.
-
-Render every collection and look at the images. That is the only gate that catches these.
+Use the `portolan-styles` skill for the rest. It [converts the SLD files](../portolan-styles/SKILL.md#find-the-publishers-cartography-first) that portolan-cli skips without a warning, and its [checker](../portolan-styles/SKILL.md#check-the-style) finds and repairs the defects that rashid does not report. Run the checker on the whole catalog first, because the number of errors tells you how much work the styles need. Then render every collection and look at the images.
 
 ## Measure Before You Write the Number
 
