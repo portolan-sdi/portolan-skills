@@ -488,4 +488,14 @@ def test_range_response_without_total_cannot_match_size(tool, monkeypatch):
 def test_incomplete_listing_never_reports_a_match(manifest, site, tool, capsys):
     listing(site, manifest, "abc")
     assert tool.main(["check", str(manifest)]) == tool.FAILED
-    assert "listing omits 1 known file" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "listing omits 1 known file" in out and "/r1/d.zip" in out
+
+
+def test_listing_pattern_can_exclude_a_codebook(manifest, site, tool):
+    listing(site, manifest, "abcd")
+    data = json.loads(manifest.read_text())
+    data["files"].append({"url": put(site, "/r1/codebook.pdf", b"reference")})
+    manifest.write_text(json.dumps(data))
+    assert tool.main(["record", str(manifest)]) == tool.SAME
+    assert tool.main(["check", str(manifest)]) == tool.SAME

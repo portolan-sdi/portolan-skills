@@ -36,6 +36,7 @@ import hashlib
 import html
 import http.client
 import json
+import posixpath
 import re
 import sys
 import time
@@ -248,14 +249,26 @@ def record(path: Path, downloads: Path | None) -> int:
     return SAME
 
 
-def listed(listing: dict) -> set[str]:
+def listing_match(url: str, page: str, pattern: str) -> bool:
+    """Match an absolute URL or the relative forms a page can use for it."""
+    target, origin = urlsplit(url), urlsplit(page)
+    candidates = [url]
+    if (target.scheme, target.netloc) == (origin.scheme, origin.netloc):
+        query = "?" + target.query if target.query else ""
+        candidates.append(target.path + query)
+        candidates.append(posixpath.relpath(target.path, posixpath.dirname(origin.path) or "/") + query)
+    return any(re.search(pattern, candidate) for candidate in candidates)
+
+
+def listed(listing: dict) -> tuple[set[str], str]:
     """Return the links on the listing page that match the pattern."""
     status, _, body, address = fetch(listing["url"])
     if status != 200:
         raise CheckError(f"HTTP {status}")
     text = html.unescape(body.decode("utf-8", "replace")).replace("\\/", "/")
     links = re.findall(r"""["'>]([^"'<>\s]+)["'<]""", text)
-    return {urljoin(address, link) for link in links if re.search(listing["pattern"], link)}
+    return {urljoin(address, link) for link in links if re.search(listing["pattern"], link)
+            or listing_match(urljoin(address, link), address, listing["pattern"])}, address
 
 
 def section(title: str, lines: list[str]) -> None:
@@ -287,20 +300,21 @@ def check(path: Path) -> int:
 
     if listing := manifest.get("listing"):
         try:
-            links = listed(listing)
+            links, page = listed(listing)
         except CheckError as error:
             failed.append(f"{listing['url']}: {error}")
         else:
             known = {unquote(entry["url"]) for entry in files}
             new = sorted(url for url in links if unquote(url) not in known)
             listed_urls = {unquote(url) for url in links}
-            if len(links) * 2 < len(files):
+            expected = {url for url in known if listing_match(url, page, listing["pattern"])}
+            if len(links) * 2 < len(expected):
                 failed.append(
                     f"{listing['url']}: the page lists {len(links)} file(s) and the manifest has "
-                    f"{len(files)}. The page or the pattern is probably broken"
+                    f"{len(expected)} matching files. The page or the pattern is probably broken"
                 )
-            elif missing := available - listed_urls:
-                failed.append(f"{listing['url']}: the listing omits {len(missing)} known file(s) that are still available")
+            elif missing := (available & expected) - listed_urls:
+                failed.append(f"{listing['url']}: the listing omits {len(missing)} known file(s) that are still available: {', '.join(sorted(missing))}")
 
     if gone * 2 > len(files) and not new:
         print(f"## The source could not be checked\n\n{gone} of {len(files)} files are missing. ")
