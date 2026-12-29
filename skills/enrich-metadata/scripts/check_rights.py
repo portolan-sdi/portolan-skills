@@ -5,7 +5,7 @@
 # ///
 """Stop a publish when a collection has no settled redistribution decision.
 
-usage: check_rights.py CATALOG_DIR [--public-base URL]...
+usage: check_rights.py CATALOG_DIR [--public-base URL]... [--no-storage SCHEME]...
 
 Reads the `rights` block in .portolan/metadata.yaml beside each
 collection.json. Reports a problem when the block is missing or incomplete, when

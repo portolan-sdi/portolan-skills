@@ -1080,7 +1080,7 @@ def test_oversized_copy_fails_before_copying_bytes(facts_mod, tmp_path, monkeypa
     root = tmp_path / "cat"
     root.mkdir()
     (root / "small").write_bytes(b"abc")
-    (root / "large").write_bytes(b"abcdefgh")
+    (root / "large").write_bytes(b"abcd")
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.setattr(facts_mod, "clone", lambda source, target: False)

@@ -65,11 +65,11 @@ Git is not a backup of the dataset, because the data files are not in the reposi
 
 ### Compare the published files with yours
 
-Download the published files into a separate directory, and compare their checksums with your local copy. Include data and metadata. For large partitioned datasets, use the smaller comparison below. The better version can be the published one. In one migration, only the server still had a `metadata.yaml` with a title, a description, and a licence. A new extraction had replaced the local file with a template.
+Download the published files into a separate directory, and compare their checksums with your local copy. Include data and metadata. For large partitioned datasets, compare all the metadata and use the smaller comparison below for the partition files. The better version can be the published one. In one migration, only the server still had a `metadata.yaml` with a title, a description, and a licence. A new extraction had replaced the local file with a template.
 
 Look also for files that the metadata names and the server does not have, and for files on the server that nothing names.
 
-For a large partitioned dataset, compare the partition keys and the sizes instead of downloading everything. Then compare the MD5 of a few local files with their ETag. An ETag with a `-` in it belongs to an upload in parts and is not the MD5 of the file.
+For a large partitioned dataset, compare the partition keys and the sizes instead of downloading every partition. Then compare the MD5 of a few local files with their ETag. An ETag with a `-` in it belongs to an upload in parts and is not the MD5 of the file.
 
 Stop and ask when you cannot tell which copy is the right one.
 
