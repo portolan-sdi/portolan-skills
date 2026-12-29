@@ -407,6 +407,56 @@ def test_integer_codes_as_text(data):
     assert r["labels"] == {"1": 1, "2": 1, "3": 1} and not bad
 
 
+def coded(tmp_path, sql, name="t"):
+    p = tmp_path / (name + ".parquet")
+    duckdb.sql("COPY (%s) TO '%s' (FORMAT parquet)" % (sql, p))
+    return stats.Data(str(p))
+
+
+def check_labels(d, labels, wrap=None, col="c"):
+    get = ["get", col] if wrap is None else [wrap, ["get", col]]
+    e = ["match", get, *[x for l in labels for x in (l, "#111")], "#ccc"]
+    [r], bad = stats.check_style(d, {"layers": [{"id": "x", "paint": {"fill-color": e}}]})
+    return r, bad
+
+
+@pytest.mark.parametrize("kind,labels,wrap,ok", [
+    ("INTEGER", [1, 2], None, True),
+    ("INTEGER", ["1", "2"], None, False),
+    ("INTEGER", ["1", "2"], "to-string", True),
+    ("INTEGER", [1, 2], "to-string", False),
+    ("DOUBLE", [1, 2], None, True),
+    ("DOUBLE", ["1", "2"], "to-string", True),
+    ("DECIMAL(10,2)", [1, 2], None, True),
+    ("DECIMAL(10,2)", ["1", "2"], "to-string", True),
+    ("DECIMAL(10,2)", ["1", "2"], None, False),
+    ("VARCHAR", ["1", "2"], None, True),
+    ("VARCHAR", [1, 2], None, False),
+    ("VARCHAR", [1, 2], "to-number", True),
+])
+def test_labels_have_the_type_of_the_column(tmp_path, kind, labels, wrap, ok):
+    d = coded(tmp_path, "SELECT unnest([1, 1, 2])::%s c" % kind)
+    r, bad = check_labels(d, labels, wrap)
+    assert (not bad) == ok, bad
+    assert list(r["labels"].values()) == ([2, 1] if ok else [0, 0])
+    if not ok:
+        assert "is %s" % kind in bad[0]
+
+
+def test_yes_or_no_columns(tmp_path):
+    d = coded(tmp_path, "SELECT unnest([true, false]) c")
+    assert not check_labels(d, ["true"], "to-string")[1]
+    assert check_labels(d, ["true"])[1]
+
+
+def test_timestamps_with_a_time_zone(tmp_path, monkeypatch):
+    # DuckDB needs pytz to make a Python value of them.
+    monkeypatch.setitem(sys.modules, "pytz", None)
+    d = coded(tmp_path, "SELECT TIMESTAMPTZ '2026-12-29 10:00:00+00' c")
+    assert d.column("c")["top"][0][1] == 1
+    assert check_labels(d, ["x"])[1]
+
+
 def test_exit_code_and_evidence(data, tmp_path):
     out = tmp_path / "e.json"
     assert stats.main([data, "--column", "v", "--breaks", "5", "--out", str(out)]) == 0
@@ -451,6 +501,47 @@ def test_graduated_sld_warns_about_a_gap(grad, capsys):
 def test_an_sld_with_no_ranges_stops(grad):
     with pytest.raises(SystemExit, match="fewer than two range rules"):
         grad.convert(sld(([("PropertyIsEqualTo", 5)], "#111111")), "a", "x")
+
+
+def rule(tests, colour="#111111"):
+    return """<Rule><ogc:Filter>%s</ogc:Filter><PolygonSymbolizer><Fill><CssParameter name="fill">%s</CssParameter>
+      </Fill></PolygonSymbolizer></Rule>""" % (tests, colour)
+
+
+def compare(op, value, field="idx"):
+    return "<ogc:%s><ogc:PropertyName>%s</ogc:PropertyName><ogc:Literal>%s</ogc:Literal></ogc:%s>" % (op, field, value, op)
+
+
+def both(*tests):
+    return "<ogc:And>%s</ogc:And>" % "".join(tests)
+
+
+EQ, NE = "PropertyIsEqualTo", "PropertyIsNotEqualTo"
+
+
+@pytest.mark.parametrize("tests,message", [
+    (both(compare(EQ, "a", "kind"), compare(GT, 5), compare(LE, 9)), "PropertyIsEqualTo"),
+    (both(compare(GT, 5), compare(LE, 9), compare(NE, 7)), "PropertyIsNotEqualTo"),
+    ("<ogc:Or>%s%s</ogc:Or>" % (compare(GT, 5), compare(LE, 1)), "Or"),
+    ("<ogc:Not>%s</ogc:Not>" % compare(GT, 5), "Not"),
+    (both(compare(GT, 5), compare(LE, 9, "other")), "more than one field"),
+    (both(compare(GT, 5), compare(GT, 7)), "two lower limits"),
+    (both(compare(GT, 0), compare(LE, 9)), "same lower limit"),
+    (both(compare(GT, "high"), compare(LE, 9)), "not a number"),
+    ("<ogc:PropertyIsGreaterThan><ogc:Literal>5</ogc:Literal><ogc:PropertyName>idx</ogc:PropertyName></ogc:PropertyIsGreaterThan>",
+     "a column with a number"),
+])
+def test_an_sld_that_a_step_cannot_hold_stops(grad, tests, message):
+    doc = sld(([(GT, 0), (LE, 5)], "#111111")).replace(b"</StyledLayerDescriptor>", (rule(tests, "#222222") + "</StyledLayerDescriptor>").encode())
+    with pytest.raises(SystemExit, match=message):
+        grad.convert(doc, "a", "x")
+
+
+def test_a_rule_for_one_value_beside_the_ranges_is_left_out(grad, capsys):
+    doc = sld(([(GT, 0), (LE, 5)], "#111111"), ([(GT, 5), (LE, 9)], "#222222"))
+    out = grad.convert(doc.replace(b"</StyledLayerDescriptor>", (rule(compare(EQ, 0)) + "</StyledLayerDescriptor>").encode()), "a", "x")
+    assert out["layers"][1]["paint"]["fill-color"] == ["step", ["get", "idx"], "#111111", 5, "#222222"]
+    assert "1 of 3 rules" in capsys.readouterr().err
 
 
 # --- class_table.py ---------------------------------------------------------
@@ -514,6 +605,31 @@ def test_class_table_stac(ct, raster, asset, where):
         {"value": 1, "name": "forest", "title": "Forest", "color_hint": "00FF00"},
         {"value": 2, "name": "water", "title": "Open water", "color_hint": "0000FF"}]
     assert "render:colormap_name" not in a and "classification" in got["stac_extensions"][0]
+
+
+def test_whole_numbers_with_a_decimal_point(ct, tmp_path):
+    p = tmp_path / "c.csv"
+    p.write_text("value,name,title,color,nodata\n11.0,a,A,00FF00,\n")
+    assert ct.read_table(p)[0]["value"] == 11
+    for bad in ("11.5", "", "x", "nan", "inf"):
+        p.write_text("value,name,title,color,nodata\n%s,a,A,00FF00,\n" % bad)
+        with pytest.raises(SystemExit, match="line 2: value .* is not a whole number"):
+            ct.read_table(p)
+
+
+def test_a_cog_with_other_values_stops(ct, raster, monkeypatch):
+    import numpy as np
+    import rasterio.shutil
+
+    def spoil(src, dst, **kw):
+        with rasterio.open(src) as s:
+            profile, data = s.profile, s.read(1)
+        with rasterio.open(dst, "w", **profile) as d:
+            d.write(np.where(data == 2, 1, data), 1)
+
+    monkeypatch.setattr(rasterio.shutil, "copy", spoil)
+    with pytest.raises(SystemExit, match="differ"):
+        ct.main(["color", str(raster / "classes.csv"), str(raster / "in.tif"), str(raster / "out.tif")])
 
 
 def test_an_unusable_table_stops(ct, tmp_path):

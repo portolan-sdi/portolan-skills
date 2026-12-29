@@ -14,7 +14,7 @@ DATA is a Parquet file, URL or glob. --out writes the same results as JSON, for
 the style plan. The exit code is 1 when a column is missing, a class is empty,
 the breaks do not increase, or a match label is not in the data.
 """
-import argparse, json, sys
+import argparse, decimal, json, sys
 
 import duckdb
 
@@ -42,7 +42,8 @@ class Data:
         """The column in SQL. NaN counts as empty."""
         if self.types[col] in ("FLOAT", "DOUBLE"):
             return "CASE WHEN isnan(%s) THEN NULL ELSE %s END" % (q(col), q(col))
-        return q(col)
+        # Dates are text in vector tiles, and a time zone needs a Python package here.
+        return q(col) if self.numeric(col) or self.types[col] in ("VARCHAR", "BOOLEAN") else q(col) + "::VARCHAR"
 
     def numeric(self, col):
         return self.types[col].startswith(NUMBERS)
@@ -57,7 +58,7 @@ class Data:
             got = self.rows("SELECT quantile_cont(%s::DOUBLE, %s) FROM %s" % (c, list(QUANTILES), self.src))[0][0]
             out["quantiles"] = dict(zip(map(str, QUANTILES), got))
         if not self.numeric(col) or distinct <= top:
-            out["top"] = [[str(v), n] for v, n in self.rows(
+            out["top"] = [[text(v), n] for v, n in self.rows(
                 "SELECT %s, count(*) n FROM %s WHERE (%s) IS NOT NULL GROUP BY 1 ORDER BY n DESC, 1 LIMIT %d"
                 % (c, self.src, c, top))]
         return out
@@ -84,25 +85,42 @@ def check_breaks(data, col, breaks):
 
 
 def expressions(e):
-    """(column, expression) of each `match` and `step` on one column."""
+    """(column, conversion or None, expression) of each `match` and `step` on one column."""
     if isinstance(e, dict):
         e = list(e.values())
     if not isinstance(e, list):
         return
     if e and e[0] in ("match", "step") and len(e) > 3:
-        got = e[1]
+        got, wrap = e[1], None
         if isinstance(got, list) and got and got[0] in ("to-string", "to-number"):
-            got = got[1]
+            wrap, got = got[:2]
         if isinstance(got, list) and got[:1] == ["get"]:
-            yield got[1], e
+            yield got[1], wrap, e
     for x in e:
         yield from expressions(x)
 
 
 def text(v):
+    """A value as MapLibre writes it: 11.0 is 11."""
     if isinstance(v, bool):
         return str(v).lower()
+    if isinstance(v, decimal.Decimal):
+        v = float(v)
     return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def as_label(v, wrap=None):
+    """(kind, value) of a value after its conversion. MapLibre needs both to be the same."""
+    if wrap == "to-string":
+        v = text(v)
+    elif wrap == "to-number":
+        try:
+            v = float(v)
+        except ValueError:
+            pass
+    if isinstance(v, (str, bool)):
+        return type(v).__name__, v
+    return "number", float(v)
 
 
 def check_style(data, style):
@@ -110,7 +128,7 @@ def check_style(data, style):
     results, problems, seen = [], [], set()
     for layer in style.get("layers", []):
         paint = {k: v for k, v in layer.get("paint", {}).items() if k.endswith("-color")}
-        for col, e in expressions(paint):
+        for col, wrap, e in expressions(paint):
             if (key := json.dumps([col, e])) in seen:
                 continue
             seen.add(key)
@@ -121,14 +139,20 @@ def check_style(data, style):
             if e[0] == "step":
                 r["classes"], bad = check_breaks(data, col, e[3::2])
             else:
-                labels = [text(v) for x in e[2:-1:2] for v in (x if isinstance(x, list) else [x])]
+                labels = [as_label(v) for x in e[2:-1:2] for v in (x if isinstance(x, list) else [x])]
                 counts = {}
-                for v, n in data.rows("SELECT %s, count(*) FROM %s WHERE %s IS NOT NULL GROUP BY 1"
-                                      % (q(col), data.src, q(col))):
-                    counts[text(v)] = counts.get(text(v), 0) + n
-                bad = ["%s: no row has the label %r of %s" % (layer.get("id"), v, col) for v in labels if v not in counts]
-                rest = sorted(((n, v) for v, n in counts.items() if v not in labels), reverse=True)
-                r["labels"] = {v: counts.get(v, 0) for v in labels}
+                for v, n in data.rows("SELECT %s, count(*) FROM %s WHERE (%s) IS NOT NULL GROUP BY 1"
+                                      % (data.expr(col), data.src, data.expr(col))):
+                    v = as_label(v, wrap)
+                    counts[v] = counts.get(v, 0) + n
+                kinds = {k for k, _ in counts}
+                if kinds and not kinds & {k for k, _ in labels}:
+                    bad = ["%s: %s is %s%s, and no label has that type, so no branch applies"
+                           % (layer.get("id"), col, data.types[col], " with " + wrap if wrap else "")]
+                else:
+                    bad = ["%s: no row has the label %r of %s" % (layer.get("id"), text(v[1]), col) for v in labels if v not in counts]
+                rest = sorted(((n, text(v[1])) for v, n in counts.items() if v not in labels), reverse=True)
+                r["labels"] = {text(v[1]): counts.get(v, 0) for v in labels}
                 r["other_rows"] = sum(n for n, _ in rest)
                 r["other_values"] = [[v, n] for n, v in rest[:10]]
             results.append(r)

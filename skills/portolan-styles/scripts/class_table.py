@@ -20,12 +20,23 @@ import argparse, csv, json, os, re, sys, tempfile
 COLUMNS = ["value", "name", "title", "color", "nodata"]
 
 
+def whole(value):
+    """The class code in a cell. A spreadsheet can write 11 as 11.0."""
+    v = float(value or "x")
+    if not v.is_integer():
+        raise ValueError(value)
+    return int(v)
+
+
 def read_table(path):
     with open(path, encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     bad = []
     for i, r in enumerate(rows, 2):
-        r["value"] = int(r["value"])
+        try:
+            r["value"] = whole(r["value"])
+        except ValueError:
+            bad.append("line %d: value %r is not a whole number" % (i, r["value"]))
         r["nodata"] = (r.get("nodata") or "").strip().lower() == "true"
         r["color"] = (r.get("color") or "").strip().lstrip("#").upper()
         if not re.fullmatch(r"[0-9A-Za-z_-]+", r.get("name") or ""):
@@ -36,7 +47,7 @@ def read_table(path):
             bad.append("line %d: color %r is not six hexadecimal digits" % (i, r["color"]))
     for name in ("value", "name"):
         many = [r[name] for r in rows]
-        bad += ["%s %s is in the table twice" % (name, v) for v in sorted({v for v in many if many.count(v) > 1})]
+        bad += ["%s %s is in the table twice" % (name, v) for v in sorted({v for v in many if many.count(v) > 1}, key=str)]
     if sum(r["nodata"] for r in rows) > 1:
         bad.append("more than one class has nodata: true, and a raster has one nodata value")
     if bad or not rows:
