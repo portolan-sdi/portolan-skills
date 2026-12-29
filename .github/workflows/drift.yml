@@ -4,7 +4,8 @@
 # Every skill states facts about portolan-cli, rashid, the spec, and the
 # catalog template. scripts/check_drift.py checks those facts against the
 # versions in pins.toml. On a pull request a stale pin is a warning. On the
-# weekly run it fails the job and keeps one tracking issue open.
+# weekly run it fails the job and opens one tracking issue. The next clean run
+# closes that issue.
 name: Drift
 
 on:
@@ -14,6 +15,9 @@ on:
       - "pins.toml"
       - "scripts/**"
       - "tests/**"
+      - "AGENTS.md"
+      - "README.md"
+      - "evals/catalog-grader/freeze/Dockerfile"
       - ".github/workflows/drift.yml"
   schedule:
     - cron: "23 9 * * 1"
@@ -29,6 +33,7 @@ concurrency:
 jobs:
   drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: write
@@ -43,15 +48,27 @@ jobs:
 
       - name: Install the pinned upstreams
         run: |
-          RASHID=$(python3 -c 'import tomllib;print(tomllib.load(open("pins.toml","rb"))["rashid"]["version"])')
+          pin() { python3 -c 'import sys,tomllib;print(tomllib.load(open("pins.toml","rb"))[sys.argv[1]]["version"])' "$1"; }
+          RASHID=$(pin rashid)
+          DUCKDB=$(pin duckdb)
           uv venv .venv
           uv pip install --python .venv/bin/python \
-            "rashid==$RASHID" \
-            pytest httpx pyyaml click duckdb pillow
+            "rashid==$RASHID" "duckdb==$DUCKDB" -r tests/requirements.txt
           echo "rashid=$RASHID; the checker installs the pinned CLI separately"
+
+      # Some tests need this extension. This step shows a failed download as one
+      # error, and not as many failed tests.
+      - name: Install DuckDB's spatial extension
+        run: .venv/bin/python -c "import duckdb; duckdb.sql('INSTALL spatial')"
 
       - name: Test the checker
         run: .venv/bin/python -m pytest tests -q
+
+      - name: Check that versions come from pins.toml
+        run: .venv/bin/python scripts/fill_versions.py --check
+
+      - name: Check for text copied between skills
+        run: .venv/bin/python scripts/check_copies.py
 
       - name: Check the skills
         id: check
@@ -63,47 +80,12 @@ jobs:
           .venv/bin/python scripts/check_drift.py --mode "$MODE" | tee drift.txt
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Open or update the tracking issue
-        if: github.event_name != 'pull_request' && steps.check.outputs.code != '0'
+      - name: Open, update, or close the tracking issue
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'EOF'
-          import pathlib, subprocess, json
-          report = pathlib.Path("drift.txt").read_text()
-          body = "\n".join([
-              "## What happened?",
-              "",
-              "The weekly drift check found a difference between the skills and the pinned upstreams.",
-              "The report is below. Move the pin in `pins.toml`, then edit the skills until the check passes.",
-              "",
-              "## What did you expect?",
-              "",
-              "`uv run scripts/check_drift.py --mode cron` exits 0.",
-              "",
-              "## Minimal reproduction",
-              "",
-              "```",
-              report.rstrip(),
-              "```",
-              "",
-              "## Version",
-              "",
-              "See `pins.toml` on `main`.",
-          ])
-          title = "drift: skills differ from the pinned upstreams"
-          out = subprocess.run(
-              ["gh", "issue", "list", "--state", "open", "--json", "number", "--search", "in:title " + json.dumps(title)],
-              capture_output=True, text=True, check=True).stdout
-          existing = json.loads(out or "[]")
-          if existing:
-              n = str(existing[0]["number"])
-              subprocess.run(["gh", "issue", "edit", n, "--body", body], check=True)
-              print(f"updated #{n}")
-          else:
-              subprocess.run(["gh", "issue", "create", "--title", title, "--label", "bug", "--body", body], check=True)
-              print("created")
-          EOF
+          CODE: ${{ steps.check.outputs.code }}
+        run: .venv/bin/python scripts/drift_issue.py drift.txt "$CODE"
 
       - name: Fail on findings
         if: steps.check.outputs.code != '0'

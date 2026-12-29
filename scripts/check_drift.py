@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["pyyaml>=6", "httpx>=0.27", "click>=8"]
 # ///
-"""Check every SKILL.md against the tools and the spec it depends on.
+"""Check every file under skills/ against the tools and the spec it depends on.
 
 The skills restate nothing that the CLI, the validator, or the spec can
 answer. What they do state, this script checks against the pinned versions
@@ -18,10 +18,19 @@ in pins.toml:
   manifest at the pinned tag.
 - ptl-id: every PTL-XXX-NNN id exists in the pinned rashid registry.
 - spec-path: every `specs/.../*.md` path exists in the spec tree at the tag.
-- sample-body: every markdown fence marked `<!-- drift-sample: issue -->` or
-  `<!-- drift-sample: pr -->` passes .claude/hooks/writing_check.py.
+- spec-link: every link to a portolan-spec page exists on the branch or tag that
+  the link names, and so does its `#anchor`.
+- local-link: every relative link to another file, and its `#anchor`, exists.
+- spec-fetch: the checks above could not read the spec. Pass --offline to skip
+  them on purpose.
 - pin-currency: the pins match the latest release of each upstream. This
-  check reports on a pull request and blocks on the weekly cron.
+  check reports on a pull request and blocks on the weekly cron. A failed
+  lookup is a finding too, because it checks nothing. A pin with a `hold`
+  reason may lag. A pin with a `watch` list follows a branch, so it may lag
+  until one of the watched files changes.
+
+The command checks read Markdown files. The id and path checks also read the
+scripts.
 
 Usage:
     uv run scripts/check_drift.py [--offline] [--mode pr|cron] [--root DIR]
@@ -36,6 +45,7 @@ before the fence: `<!-- drift-skip: <reason of 8 or more characters> -->`.
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib
 import json
 import os
@@ -44,6 +54,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,11 +65,16 @@ import yaml
 
 FENCE_RE = re.compile(r"^(\s*)```([A-Za-z0-9_-]*)\s*$")
 SKIP_RE = re.compile(r"<!--\s*drift-skip:\s*(.{8,}?)\s*-->")
-SAMPLE_RE = re.compile(r"<!--\s*drift-sample:\s*(issue|pr)\s*-->")
 DEPENDS_RE = re.compile(r"<!--\s*drift:\s*depends-on:\s*([a-z0-9, -]+?)\s*-->")
 PORTO_RE = re.compile(r"\bPORTO-(?:CORE|FMT)-\d{3}\b")
 PTL_RE = re.compile(r"\bPTL-[A-Z]{3}-\d{3}\b")
 SPEC_PATH_RE = re.compile(r"\bspecs/[A-Za-z0-9_./-]+\.md\b")
+SPEC_LINK_RE = re.compile(
+    r"https://github\.com/portolan-sdi/portolan-spec/(?:blob|tree)/([^/\s)]+)/([^\s)#\"'`>]+)(?:#([^\s)\"'`>]+))?"
+)
+LOCAL_LINK_RE = re.compile(r"\]\((?![a-z][a-z0-9+.-]*:)([^)\s#]*)(?:#([^)\s]+))?\)")
+HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
+SCRIPT_SUFFIXES = {".py", ".sh", ".mjs", ".js", ".html"}
 FLAG_RE = re.compile(r"^--?[A-Za-z]")
 PLACEHOLDER_RE = re.compile(r"<[^<>\s]+>|\{[^{}\s]+\}|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
 GH_FLAG_RE = re.compile(r"(?m)^\s+(?:-[A-Za-z], )?(--[a-z][a-z0-9-]*)")
@@ -75,16 +91,6 @@ CLICK_ROOTS = {"portolan": "portolan_cli:cli", "rashid": f"{RASHID_MODULE}.cli:m
 # is passed, then exits with PRTLN-VAL004 when it is missing.
 RUNTIME_REQUIRED = {
     ("portolan", "init"): ({"--auto", "--json"}, {"--license"}),
-}
-
-UPSTREAMS = {
-    "portolan-cli": ("pypi", "portolan-cli"),
-    "rashid": ("pypi", "rashid"),
-    "portolan-spec": ("release", "portolan-sdi/portolan-spec"),
-    "source-coop-cli": ("release", "source-cooperative/source-coop-cli"),
-    "portolan-catalog-template": ("head", "portolan-sdi/portolan-catalog-template"),
-    "portolan-registry": ("head", "portolan-sdi/portolan-registry"),
-    "portolan-browser": ("head", "portolan-sdi/portolan-browser"),
 }
 
 
@@ -109,7 +115,6 @@ class Block:
     lang: str
     lines: list[str]
     skipped: str | None = None
-    sample: str | None = None
 
 
 @dataclass
@@ -148,15 +153,13 @@ def extract_blocks(path: Path, lines: list[str]) -> list[Block]:
     blocks: list[Block] = []
     current: Block | None = None
     pending_skip: str | None = None
-    pending_sample: str | None = None
     for idx, raw in enumerate(lines, start=1):
         m = FENCE_RE.match(raw)
         if current is None:
             if m:
                 current = Block(path, idx, m.group(2).lower(), [])
                 current.skipped = pending_skip
-                current.sample = pending_sample
-                pending_skip = pending_sample = None
+                pending_skip = None
                 continue
             stripped = raw.strip()
             if not stripped:
@@ -165,11 +168,7 @@ def extract_blocks(path: Path, lines: list[str]) -> list[Block]:
             if sm:
                 pending_skip = sm.group(1)
                 continue
-            am = SAMPLE_RE.search(raw)
-            if am:
-                pending_sample = am.group(1)
-                continue
-            pending_skip = pending_sample = None
+            pending_skip = None
         else:
             if m and m.group(2) == "":
                 blocks.append(current)
@@ -494,28 +493,70 @@ def check_spec_paths(skill: Skill, spec_paths: set[str]) -> list[Finding]:
     return findings
 
 
-# ------------------------------------------------------- sample bodies
+# --------------------------------------------------------------- links
 
 
-def check_samples(skill: Skill, writing_check: Path) -> list[Finding]:
-    findings: list[Finding] = []
-    for block in skill.blocks:
-        if block.sample is None:
+def prose_lines(text: str) -> list[str]:
+    """Return the lines of a page, with fenced lines blank."""
+    out: list[str] = []
+    fence = ""
+    for line in text.splitlines():
+        match = re.match(r"\s*(`{3,}|~{3,})", line)
+        if match and not fence:
+            fence = match.group(1)
+            out.append("")
+        elif match and match.group(1).startswith(fence):
+            fence = ""
+            out.append("")
+        else:
+            out.append("" if fence else line)
+    return out
+
+
+def heading_slugs(text: str) -> set[str]:
+    """Return the anchors GitHub gives to the headings of a page."""
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    for line in prose_lines(text):
+        match = HEADING_RE.match(line)
+        if not match:
             continue
-        body = "\n".join(block.lines) + "\n"
-        proc = subprocess.run(
-            [sys.executable, str(writing_check), "--kind", block.sample, "--stdin"],
-            input=body,
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout).strip().splitlines()
-            problems = [d for d in detail if re.match(r"^L\d+:", d.strip())] or detail[:3]
-            if not problems:
-                problems = [f"writing_check.py exited {proc.returncode}"]
-            for d in problems:
-                findings.append(Finding(skill.path, block.line, "sample-body", d.strip()))
+        title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", match.group(1))
+        slug = re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+        seen = counts.get(slug, 0)
+        counts[slug] = seen + 1
+        slugs.add(f"{slug}-{seen}" if seen else slug)
+    return slugs
+
+
+def check_spec_links(skill: Skill, tree, page) -> list[Finding]:
+    """Check links to spec pages.
+
+    `tree(ref)` returns the file paths at a branch or tag. `page(ref, path)`
+    returns the text of one file.
+    """
+    findings: list[Finding] = []
+    for idx, line in enumerate(skill.text.splitlines(), start=1):
+        for ref, target, anchor in SPEC_LINK_RE.findall(line):
+            target = target.rstrip("/.,")
+            paths = tree(ref)
+            if target not in paths:
+                if not any(p.startswith(target + "/") for p in paths):
+                    findings.append(Finding(skill.path, idx, "spec-link", f"{target} is not on {ref}"))
+            elif anchor and anchor not in heading_slugs(page(ref, target)):
+                findings.append(Finding(skill.path, idx, "spec-link", f"{target} on {ref} has no heading #{anchor}"))
+    return findings
+
+
+def check_local_links(skill: Skill) -> list[Finding]:
+    findings: list[Finding] = []
+    for idx, line in enumerate(prose_lines(skill.text), start=1):
+        for target, anchor in LOCAL_LINK_RE.findall(re.sub(r"`[^`]*`", "", line)):
+            path = (skill.path.parent / target) if target else skill.path
+            if not path.exists():
+                findings.append(Finding(skill.path, idx, "local-link", f"{target} does not exist"))
+            elif anchor and path.suffix == ".md" and anchor not in heading_slugs(path.read_text(encoding="utf-8")):
+                findings.append(Finding(skill.path, idx, "local-link", f"{target or 'this file'} has no heading #{anchor}"))
     return findings
 
 
@@ -552,35 +593,92 @@ def spec_manifest_ids(client: httpx.Client, tag: str) -> list[str]:
 
 def spec_tree_paths(client: httpx.Client, tag: str) -> list[str]:
     data = fetch_json(client, f"https://api.github.com/repos/portolan-sdi/portolan-spec/git/trees/{tag}?recursive=1")
-    return [e["path"] for e in data.get("tree", []) if e["path"].endswith(".md")]
+    return [e["path"] for e in data.get("tree", []) if e["type"] == "blob"]
+
+
+def spec_page(client: httpx.Client, ref: str, path: str) -> str:
+    resp = client.get(f"https://raw.githubusercontent.com/portolan-sdi/portolan-spec/{ref}/{path}", timeout=30)
+    resp.raise_for_status()
+    return resp.text
 
 
 def latest_version(client: httpx.Client, kind: str, ref: str) -> str:
     if kind == "pypi":
         return fetch_json(client, f"https://pypi.org/pypi/{ref}/json")["info"]["version"]
+    if kind == "npm":
+        return fetch_json(client, f"https://registry.npmjs.org/{ref}/latest")["version"]
     if kind == "release":
         return fetch_json(client, f"https://api.github.com/repos/{ref}/releases/latest")["tag_name"]
-    if kind == "head":
-        return fetch_json(client, f"https://api.github.com/repos/{ref}/commits/main")["sha"][:7]
-    raise ValueError(kind)
+    raise ValueError(f"unknown source {kind}")
+
+
+GITHUB = "https://github.com/"
+
+
+def watched_changes(repo: str, pinned: str, watch: list[str]) -> tuple[str, list[str], list[str]]:
+    """Compare the watched files at the pinned commit and on `main`.
+
+    Return the newest commit, the files that changed, and the watched paths
+    that the pinned commit does not have.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+
+        def git(*args: str) -> str:
+            env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            return subprocess.run(["git", "-C", folder, *args], check=True, capture_output=True, text=True, timeout=300, env=env).stdout.strip()
+
+        # The commits and trees are enough to compare files, so fetch no contents.
+        git("clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--branch=main", GITHUB + repo, ".")
+        missing = [path for path in watch if not git("ls-tree", "--name-only", pinned, "--", path)]
+        changed = git("diff", "--no-renames", "--name-only", pinned, "main", "--", *watch).splitlines()
+        return git("rev-parse", "--short=7", "main"), changed, missing
+
+
+# What a lookup can raise: no answer, an answer that is not JSON or YAML, an
+# answer with another shape, or a git command that fails.
+LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, subprocess.SubprocessError, OSError)
+
+
+def error_text(exc: Exception) -> str:
+    """Return one line about an error. Some errors have an empty message."""
+    text = getattr(exc, "stderr", None) or str(exc)
+    return next(iter(text.strip().splitlines()), type(exc).__name__)
 
 
 def check_pins(pins: dict, client: httpx.Client, blocking: bool) -> tuple[list[Finding], list[str]]:
     findings: list[Finding] = []
     rows = ["| Upstream | Pinned | Latest |", "|---|---|---|"]
-    for name, (kind, ref) in UPSTREAMS.items():
-        entry = pins.get(name, {})
-        pinned = entry.get("version") or entry.get("tag") or entry.get("sha")
-        if not pinned:
+    for name, entry in pins.items():
+        source = entry.get("source")
+        if not source:
             continue
+        kind, ref = source.split(":", 1)
+        pinned = entry.get("version") or entry.get("tag") or entry["sha"]
+
+        def report(message: str, name: str = name) -> None:
+            findings.append(Finding(Path("pins.toml"), 1, "pin-currency", f"{name}: {message}", blocking))
+
         try:
-            latest = latest_version(client, kind, ref)
-        except (httpx.HTTPError, KeyError) as exc:
-            rows.append(f"| {name} | {pinned} | (fetch failed: {exc}) |")
+            if kind == "watch":
+                latest, changed, missing = watched_changes(ref, pinned, entry["watch"])
+            else:
+                latest = latest_version(client, kind, ref)
+        except LOOKUP_ERRORS as exc:
+            rows.append(f"| {name} | {pinned} | lookup failed |")
+            report(f"lookup failed ({error_text(exc)})")
             continue
-        rows.append(f"| {name} | {pinned} | {latest} |")
-        if latest != pinned:
-            findings.append(Finding(Path("pins.toml"), 1, "pin-currency", f"{name} pinned {pinned}, latest {latest}", blocking))
+        if kind == "watch":
+            for path in missing:
+                report(f"{path} does not exist at the pinned commit, so nothing watches it")
+            if changed:
+                report(f"watched files changed since the pin: {', '.join(changed)}. See https://github.com/{ref}/compare/{pinned}...{latest}")
+            rows.append(f"| {name} | {pinned} | {latest}{'' if changed or latest == pinned else ' (watched files unchanged)'} |")
+            continue
+        lag = latest.removeprefix("v") != pinned.removeprefix("v")
+        held = lag and bool(entry.get("hold"))
+        rows.append(f"| {name} | {pinned} | {latest}{' (held)' if held else ''} |")
+        if lag and not held:
+            report(f"pinned {pinned}, latest {latest}")
     return findings, rows
 
 
@@ -608,11 +706,19 @@ def check_cli_isolated(root: Path, version: str) -> list[Finding]:
             for row in json.loads(result.stdout)]
 
 
+def load_files(root: Path) -> tuple[list[Skill], list[Skill]]:
+    """Return the Markdown files under skills/, then the scripts."""
+    paths = [p for p in sorted((root / "skills").rglob("*")) if p.is_file()]
+    pages = [parse_skill(p) for p in paths if p.suffix == ".md"]
+    scripts = [Skill(p, p.read_text(encoding="utf-8")) for p in paths if p.suffix in SCRIPT_SUFFIXES]
+    return pages, scripts
+
+
 def cli_findings(root: Path) -> list[Finding]:
     cli = load_click_root(CLICK_ROOTS["portolan"])
     findings = []
-    for path in sorted((root / "skills").glob("*/SKILL.md")):
-        for block in parse_skill(path).blocks:
+    for page in load_files(root)[0]:
+        for block in page.blocks:
             commands, _ = extract_commands(block)
             if block.skipped:
                 continue
@@ -624,8 +730,7 @@ def cli_findings(root: Path) -> list[Finding]:
 
 def run(root: Path, offline: bool, mode: str) -> int:
     pins = tomllib.loads((root / "pins.toml").read_text())
-    skills = [parse_skill(p) for p in sorted((root / "skills").glob("*/SKILL.md"))]
-    writing_check = root / ".claude" / "hooks" / "writing_check.py"
+    pages, scripts = load_files(root)
     cache_dir = root / ".drift-cache"
     findings: list[Finding] = []
     notes: list[str] = []
@@ -664,13 +769,21 @@ def run(root: Path, offline: bool, mode: str) -> int:
             else:
                 porto_ids = set(cached(cache_dir, f"manifest-{tag}", lambda: spec_manifest_ids(client, tag)))
                 spec_paths = set(cached(cache_dir, f"tree-{tag}", lambda: spec_tree_paths(client, tag)))
-        except httpx.HTTPError as exc:
-            notes.append(f"spec fetch failed ({exc}), porto-id and spec-path skipped")
+            if offline:
+                notes.append("offline, spec-link skipped")
+            else:
+                # A branch moves, so its tree and pages are not cached on disk.
+                tree = functools.cache(lambda ref: frozenset(spec_tree_paths(client, ref)))
+                page = functools.cache(lambda ref, path: spec_page(client, ref, path))
+                for skill in [*pages, *scripts]:
+                    findings.extend(check_spec_links(skill, tree, page))
+        except LOOKUP_ERRORS as exc:
+            findings.append(Finding(Path("pins.toml"), 1, "spec-fetch", error_text(exc)))
         if not offline:
             pin_findings, pin_rows = check_pins(pins, client, blocking=(mode == "cron"))
             findings.extend(pin_findings)
 
-    for skill in skills:
+    for skill in pages:
         for block in skill.blocks:
             commands, parse_findings = extract_commands(block)
             findings.extend(parse_findings)
@@ -681,11 +794,11 @@ def run(root: Path, offline: bool, mode: str) -> int:
                     findings.extend(check_click_command(command, roots[command.name], command.name if command.name == "rashid" else "cli"))
                 elif command.name == "gh":
                     findings.extend(check_gh_command(command, gh))
+        findings.extend(check_local_links(skill))
+    for skill in [*pages, *scripts]:
         findings.extend(check_ids(skill, porto_ids, ptl_ids))
         if spec_paths is not None:
             findings.extend(check_spec_paths(skill, spec_paths))
-        if writing_check.exists():
-            findings.extend(check_samples(skill, writing_check))
 
     for f in findings:
         print(f.render(root))
@@ -697,7 +810,7 @@ def run(root: Path, offline: bool, mode: str) -> int:
     blocking = [f for f in findings if f.blocking]
     warnings = len(findings) - len(blocking)
     print()
-    print(f"check_drift: {len(skills)} skills, {len(blocking)} findings, {warnings} warnings")
+    print(f"check_drift: {len(pages)} pages, {len(scripts)} scripts, {len(blocking)} findings, {warnings} warnings")
     return 1 if blocking else 0
 
 

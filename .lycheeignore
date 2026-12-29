@@ -1,0 +1,4 @@
+# URL patterns the link check skips. One regular expression per line.
+
+# Substack answers 403 to the link checker. The page opens in a browser.
+^https://lettersfromthreadedfoundry\.substack\.com/p/candid-core-framework$

@@ -29,8 +29,6 @@ The [spec](https://github.com/portolan-sdi/portolan-spec) is the standard. The C
 
 Record what you ran in the collection's `AGENTS.md`.
 
-Read [philosophy.md](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/philosophy.md) for what the standard is buying.
-
 ## Working Agreement
 
 **Checkpoint when uncertain.** Asking costs a minute. Guessing costs a republish.
@@ -336,7 +334,7 @@ Keep GeoParquet in the source CRS. Reprojection belongs in the PMTiles, which ne
 
 Drop `lat` and `lon` columns when a geometry column has the same information. They survive extraction from tabular sources and show up in `table:columns` as noise.
 
-See [conversion-defaults.md](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/best-practices/conversion-defaults.md) for format and compression defaults.
+For COG compression, see [Compression](https://github.com/portolan-sdi/portolan-spec/blob/main/specs/portolan/formats.md#compression) in the specification.
 
 ### RGB imagery and collection overviews
 

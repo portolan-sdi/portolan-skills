@@ -152,6 +152,7 @@ Before any conversion, run the `portolan-bootstrap` mirror-path assessment again
 
 This is the highest-leverage step in the skill, and it is easy to skip.
 
+<!-- keep-version: 1.2.0 - the version that built that catalog -->
 One catalog was built on 2026-06-09 with `portolan 1.0.0a0` and `gpio 1.2.0`, and nine layers had failed extraction. The plan was to patch them one at a time. Re-running extraction on the current toolchain recovered **eight of eight in 103 seconds**, where the original harvest had spent 821 seconds and failed. The reason was one upstream commit adding a `sortBy` parameter for stable pagination on tables with no primary key, plus schema unification for the `decimal128` against `int64` conflicts.
 
 Inspecting the new output changed the plan entirely. The current CLI wrote a far better collection than the one on disk: schema URI, checksums, `AGENTS.md`, `rel: via`, `table:columns`, a `default`-roled style, and a legend harvested from WMS `GetLegendGraphic`. The new `default.json` was the publisher's own SLD cartography rather than flat blue.
@@ -176,7 +177,7 @@ Where rashid and the spec disagree, the spec decides. File the disagreement agai
 
 ### Pin the version
 
-The template's `tests/test_conformance.py` requires rashid `>=0.1.8,<0.2.0` on `PATH`. For rashid 0.5.2, change that range to `>=0.5.2,<0.6.0` and update both version tuples. Use the same version in the repository virtualenv and CI.
+The template's `tests/test_conformance.py` requires rashid `>=0.5.2,<0.6.0` on `PATH`. Use the same version in the repository virtualenv and CI.
 
 Then check which one you are invoking. `portolan check` imports rashid from the CLI's own environment, while a bare `rashid check` uses whatever is on `PATH`. They are routinely different versions on the same machine. Re-running with a newer validator and getting an identical error count is a finding. It can mean the rules you care about never ran.
 
@@ -184,7 +185,8 @@ Then check which one you are invoking. `portolan check` imports rashid from the 
 
 Every catalog and collection MUST declare the versioned Portolan schema URI in `stac_extensions` (PORTO-CORE-006). rashid reads the profile version from the **root** catalog and flags every object whose URI differs from it as `PTL-CNF-002`. Measured on a 197-object catalog by flipping only the root URI, that is 196 findings, one per object. Set the version once, at the root, and make the per-collection pass match it.
 
-Take the version from the spec release you are targeting. The CLI stamps the highest schema version the installed rashid bundles, so what it writes tracks a dependency rather than your target. portolan-cli 0.10.0 requires rashid 0.5 and stamps v0.3.0. portolan-cli 0.9.0 and earlier stamped v0.2.0, so a catalog they wrote declares v0.2.0 at the root. Read the root URI before you migrate. Set it explicitly when your target differs from what the CLI writes, and check it with standalone rashid 0.5.2. The reference generators keep the URI in a module constant so the choice is explicit.
+<!-- keep-version: 0.9.0 - what older releases stamped -->
+Take the version from the spec release you are targeting. The CLI stamps the highest schema version the installed rashid bundles, so what it writes tracks a dependency rather than your target. portolan-cli 0.10.0 stamps Portolan v0.3.0. portolan-cli 0.9.0 and earlier stamped v0.2.0, so a catalog they wrote declares v0.2.0 at the root. Read the root URI before you migrate. Set it explicitly when your target differs from what the CLI writes, and check it with standalone rashid 0.5.2. The reference generators keep the URI in a module constant so the choice is explicit.
 
 ### Check staged partitions before publishing
 
@@ -337,6 +339,7 @@ until grep -q 'DONE exit=' extract.log; do sleep 20; done
 
 ### Apply what add cannot derive
 
+<!-- keep-version: 0.8.0 - the release that changed this -->
 `portolan add` regenerates `collection.json`. Since portolan-cli 0.8.0 a collection's own `metadata.yaml` is authoritative for its title, description, license, and providers, and an ancestor's `metadata.yaml` only fills a field the collection still lacks. A re-add no longer replaces a title a maintainer set on the collection. A catalog title never becomes a collection title.
 
 What `add` still cannot derive is metadata that is stored outside the tree:
@@ -369,7 +372,7 @@ The generator must leave two fields alone. It keeps the root's absolute `self` l
 | Starting state | Local and remote inventory, what differs, which is authoritative | Proceed, or resolve the discrepancy first? |
 | Audit findings | Defect counts per field, collections per bucket, estimated work | Is this the right scope? |
 | Patch or re-extract | Version delta, sample diff, runtime estimate, what re-extraction would destroy | Which path? |
-| Licence and contact | What the source states, and where it says it | Confirm licence, name, email |
+| Licence and contact | The terms the source states, with a link to them | Confirm licence, name, email |
 | Sensitive layers | Flagged columns, sample values, and a proposed exclusion list | Confirm with the publisher before excluding |
 | Restructuring | Proposed grouping table, collection IDs that would change | Approve before IDs move |
 | Style plan | Recovered publisher cartography, measured distributions, legend viability | Approve before tiling |

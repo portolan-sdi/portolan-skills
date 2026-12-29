@@ -19,7 +19,7 @@ Source Cooperative serves its object storage through a data proxy at `data.sourc
 source-coop --version
 ```
 
-This skill describes version 0.4.1. Version 0.4.0 moved sign-in under `source-coop auth` and does not find a login cached by an older version. After an upgrade, run `source-coop auth login` once. Install it with Homebrew, or with the installer script the CLI README documents:
+This skill describes source-coop 0.4.1. Version 0.4.0 moved sign-in under `source-coop auth` and does not find a login cached by an older version. After an upgrade, run `source-coop auth login` once. Install it with Homebrew, or with the installer script the CLI README documents:
 
 ```bash
 brew install source-cooperative/tap/source-coop
@@ -209,7 +209,7 @@ Fill these fields at every level:
 - `providers`: at least one `producer`, the organization that created the data (PORTO-CORE-047). The `host` is whoever maintains this catalog, not AWS or Source Cooperative. Leave the host out and the CLI derives it from `contact`. The host needs a `url` or an `email` (PORTO-CORE-051).
 - `source_url`: the page the data came from.
 
-Most Source Cooperative uploads are mirrors. The producer and the host differ. For a mirror, the spec requires a `via` link of type `text/html` to the original source (PORTO-CORE-053) and a top-level `updated` field set at each sync (PORTO-CORE-057). The CLI derives both from `providers` and `source_url` when you run `portolan add`. When the source publishes its own STAC catalog, add a `canonical` link to that STAC root as well (PORTO-CORE-054).
+Most Source Cooperative uploads are mirrors. The producer and the host differ. A mirror needs a `via` link (PORTO-CORE-053) and an `updated` field (PORTO-CORE-057). The CLI derives both from `providers` and `source_url` when you run `portolan add`. If the source has its own STAC catalog, add the `canonical` link by hand (PORTO-CORE-054).
 
 Temporal defaults for items without a date live under `defaults.temporal` in the same file. There is no `temporal_extent` key.
 

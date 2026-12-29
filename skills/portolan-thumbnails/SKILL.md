@@ -1,6 +1,6 @@
 ---
 name: portolan-thumbnails
-description: Generate framed, checked thumbnails from Portolan collections using chiitiler (MapLibre GL Native). Renders the collection's default style server-side over the PMTiles the collection links to, with an optional basemap, frames every bbox to the browser card's 3:2 shape, accepts an image only after an automated blank probe and a visual review, then refreshes file:size and file:checksum with portolan check and its fix flag. Requires Node.js 24.12 or newer.
+description: Generate framed, checked thumbnails from Portolan collections using chiitiler (MapLibre GL Native). Renders the collection's default style server-side over the PMTiles the collection links to, with an optional basemap, frames every bbox to the browser card's 3:2 shape, accepts an image only after an automated blank probe and a visual review, then refreshes file:size and file:checksum with portolan check and its fix flag. Requires Node.js 24.22.1 or newer.
 ---
 
 <!-- drift: depends-on: portolan-cli, portolan-spec -->
@@ -20,7 +20,7 @@ this file. Set `SKILL` to this skill's directory once per session.
 
 ## Requirements
 
-- Node.js 24.12 or newer, and npm. chiitiler imports `node:sqlite`, so an older
+- Node.js 24.22.1 or newer, and npm. chiitiler imports `node:sqlite`, so an older
   Node fails at startup with `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Git, to clone chiitiler.
 - A local checkout of the collection with a `rel: pmtiles` link and a style asset.
@@ -38,8 +38,6 @@ a decision about which bbox to send. The raw extent produces tall rectangles in
 wide cards, dense layers rendered so far out that tile thinning shows as holes,
 and a row of cards that all look alike. Rewriting the bbox reframes the map. It
 keeps the aspect ratio of every feature.
-`specs/best-practices/conversion-defaults.md`
-describes the CLI's own thumbnail as guidance, not conformance.
 
 ## Step 1: Read the collection
 
@@ -392,7 +390,7 @@ the environment failures.
 
 | Issue | Solution |
 |-------|----------|
-| `ERR_UNKNOWN_BUILTIN_MODULE: node:sqlite` | Node is too old. Install 24.12 or newer |
+| `ERR_UNKNOWN_BUILTIN_MODULE: node:sqlite` | Node is too old. Install Node.js 24.22.1 or newer |
 | Server will not start | Read `/tmp/chiitiler.log`. When another session holds 13579, export a free `PORT` before both scripts |
 | `curl` reports an empty reply | The worker exited. A `symbol` layer with no `glyphs` endpoint is the usual cause |
 | Basemap not loading | Check network access, and check the log for a truncated `{z` in the requested URL |

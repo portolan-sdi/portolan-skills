@@ -70,11 +70,10 @@ Never paste output you did not produce. If you cannot reproduce the problem now,
 
 ## Step 3: Compose the body
 
-Write in Simplified Technical English. Run `.claude/hooks/writing_check.py --print-rules` in any portolan-sdi repo to read the rules. The `gh issue create` hook blocks a body that fails them. Lead with what is wrong and what should happen instead, in words a reader who did not follow your investigation understands in a minute. Put the evidence after that.
+Write in Simplified Technical English. Lead with what is wrong and what should happen instead, in words a reader who did not follow your investigation understands in a minute. Put the evidence after that.
 
 `gh` cannot fill an issue form, so write the headings the form renders. The registry's notifier reads the **Catalog ID** and **Kind of problem** sections by name. Those two spellings must be exact.
 
-<!-- drift-sample: issue -->
 ````markdown
 ### Catalog ID
 
@@ -86,7 +85,7 @@ Schema
 
 ### What you found
 
-The root catalog declares no `title` and no `stac_extensions`. Both are MUST fields. The registry lists the catalog by its slug and records no Portolan spec version. Add a `title` and the v0.3.0 schema URI to `stac_extensions`.
+The root catalog declares no `title` and no `stac_extensions`. Both are MUST fields. The registry lists the catalog by its slug and records no Portolan spec version. Add a `title` and the Portolan v0.3.0 schema URI to `stac_extensions`.
 
 ### How you hit it
 

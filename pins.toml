@@ -1,25 +1,111 @@
-# Upstream versions the skills describe. scripts/check_drift.py reads this
-# file. Move a pin only together with the skill edits that track the change.
+# Upstream versions the skills describe. scripts/fill_versions.py writes them
+# into the skills, and scripts/check_drift.py checks the skills against them.
+# When you move a pin, read each line that the fill changes, because it may
+# describe behavior that changed too.
+#
+# source: where the latest version comes from. `watch:` follows the main branch
+#         of a repository that has no releases.
+# watch: the files that the skills describe. The drift check reports a new
+#        commit only when it changes one of them. When a skill starts to
+#        describe another file, add it here.
+# hold: why the pin stays behind the latest version. The drift check then
+#       reports the lag without a finding.
 
 [portolan-cli]
-# The PyPI release. `pip install portolan-cli` gives this version.
 version = "0.10.0"
+source = "pypi:portolan-cli"
 
 [rashid]
 version = "0.5.2"
+source = "pypi:rashid"
 
 [source-coop-cli]
-# The GitHub release. The Homebrew tap and the installer script give this version.
+# The Homebrew tap and the installer script give this version.
 version = "v0.4.1"
+source = "release:source-cooperative/source-coop-cli"
+
+[gpio]
+version = "1.8.0"
+source = "pypi:geoparquet-io"
+
+[tylertoo]
+version = "0.9.2"
+source = "pypi:tylertoo"
+
+[tippecanoe]
+version = "2.79.0"
+source = "release:felt/tippecanoe"
+
+[duckdb]
+version = "2.0.0"
+source = "pypi:duckdb"
+hold = "portolan-cli 0.10.0 requires duckdb<2.0.1"
+
+[chiitiler]
+version = "2.1.1"
+source = "npm:chiitiler"
+
+[node]
+# The minimum that the pinned chiitiler accepts. It has no source, because a
+# newer Node.js release changes nothing here.
+version = "24.22.1"
 
 [portolan-spec]
 tag = "v0.3.0"
+source = "release:portolan-sdi/portolan-spec"
 
 [portolan-catalog-template]
-sha = "27e792e"
+sha = "0ab3c99"
+source = "watch:portolan-sdi/portolan-catalog-template"
+watch = [
+  ".github/workflows/ci.yml",
+  ".gitignore",
+  "SETUP.md",
+  "catalog/catalog.json",
+  "catalog.publish.yaml",
+  "docs/conformance.md",
+  "tests/run_all.py",
+  "tests/test_conformance.py",
+  "tests/test_links.py",
+  "tests/test_setup.py",
+  "tools/publish.py",
+  "tools/upload_data.py",
+]
 
 [portolan-registry]
 sha = "c3bdcbd"
+source = "watch:portolan-sdi/portolan-registry"
+watch = [
+  "README.md",
+  "schema/README.md",
+  "scripts/notify_feedback.py",
+  ".github/ISSUE_TEMPLATE/catalog-feedback.yml",
+  ".github/ISSUE_TEMPLATE/catalog-removal.yml",
+]
 
 [portolan-browser]
 sha = "8b05bc9"
+source = "watch:portolan-sdi/portolan-browser"
+watch = [
+  "basemaps.config.js",
+  "config.js",
+  "index.html",
+  "playwright.config.js",
+  "public/runtime-config.js",
+  "src/StacBrowser.vue",
+  "src/components/Catalogs.vue",
+  "src/components/layout/AppBar.vue",
+  "src/components/layout/MoreMenu.vue",
+  "src/components/maps/MapLegend.vue",
+  "src/components/maps/MapMixin.js",
+  "src/components/maps/StacMapLayer.js",
+  "src/components/panel/ChildTile.vue",
+  "src/merged-config.js",
+  "src/store/index.js",
+  "src/theme",
+  "src/utils/mapAssets.js",
+  "src/utils/parquetShared.js",
+  "src/utils/portolanStyles.js",
+  "tests/e2e/layout-mobile.spec.js",
+  "widgets.config.js",
+]
