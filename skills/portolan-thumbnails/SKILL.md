@@ -283,6 +283,11 @@ float as an integer so `1.0` becomes `"1"`, and drop the duplicate labels.
 white fill at partial opacity each render nothing. Raise the opacity. Give a white
 circle a stroke, and a white fill an outline.
 
+**A `circle` layer on a polygon or line source draws every vertex.** MapLibre
+draws a circle layer at each vertex of a polygon or line feature, not only at
+points. The render shows dots on every outline at the framed zoom. Give the
+circle layer `"filter": ["match", ["geometry-type"], ["Point", "MultiPoint"], true, false]`.
+
 **A sparse collection can be tiled to zoom 0.** An archive that stops at
 `maxzoom 0` puts every feature inside one pixel, and no framing recovers that.
 Set `pmtiles.max_zoom` in `.portolan/config.yaml` and regenerate.

@@ -56,7 +56,7 @@ Check whether a failure comes from the catalog or your environment before you gr
 Read the root and every subcatalog's `README.md` and `AGENTS.md` in full. Then read the collection documents:
 
 - If the catalog has up to 12 collections, read all of them.
-- For catalogs with more than 12 collections, read the six with the most `numeric_claims` and six others spread across subcatalogs. Also read every collection that the facts flag for links, code, legends, thumbnails, or document similarity.
+- For catalogs with more than 12 collections, read the six with the most `numeric_claims` and six others spread across subcatalogs. Also read every collection that the facts flag for links, code, legends, vertex circles, thumbnails, or document similarity.
 
 List what you read in `checked.collections_read`.
 

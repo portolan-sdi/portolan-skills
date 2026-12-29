@@ -266,7 +266,7 @@ Name styles in the reader's language. Vary palettes across sibling collections. 
 
 ### The Legend Rule
 
-As of 2026-08-12, the browser derives a legend only from a `fill` layer whose `fill-color` is a `match` or `step` expression. An `interpolate` or `case` expression yields no legend. Line, circle, and symbol layers yield no legend. See [portolanStyles.js](https://github.com/portolan-sdi/portolan-browser/blob/main/src/utils/portolanStyles.js) for current behavior.
+As of December 2026, the browser derives a legend from a `fill` layer's `fill-color` or a `circle` layer's `circle-color`, when that color is a `match` or `step` expression. It prefers the layers drawn at the current zoom, so the legend can change as the reader zooms. An `interpolate` or `case` expression yields no legend. Line and symbol layers yield no legend. See [portolanStyles.js](https://github.com/portolan-sdi/portolan-browser/blob/main/src/utils/portolanStyles.js) for current behavior.
 
 A style that produces a legend looks like this:
 
@@ -284,7 +284,24 @@ A style that produces a legend looks like this:
 }
 ```
 
-A line or point dataset gets no legend from its natural layer type. Plan its styles knowing that.
+Plan styles for each geometry type:
+
+* A point dataset gets a legend from its `circle` layer. Put the `match` or `step` in `circle-color`.
+* A line dataset gets no legend from its `line` layer. Say so in the style description. Or tile a companion point layer, such as endpoints or landing points, as a separate source and color its circles.
+* A `circle` layer that reads a polygon or line source must have a geometry-type filter. Without it, MapLibre draws a circle at every vertex, and each polygon or line shows a ring of dots.
+
+```json
+{
+  "type": "circle",
+  "source": "data",
+  "source-layer": "eez",
+  "filter": ["match", ["geometry-type"], ["Point", "MultiPoint"], true, false]
+}
+```
+
+Use `match` with both names. MapLibre reports a multi-part feature as `MultiPoint`, so `["==", ["geometry-type"], "Point"]` misses it. To add an attribute filter, write `["all", <geometry-type filter>, <attribute filter>]`.
+
+When tylertoo `--collapse` turns small polygons into points at low zoom, a `fill` layer cannot draw those points. The filtered `circle` layer draws them, and it draws nothing on the polygons.
 
 Every `match` branch must be checked against real values before publishing. A legend listing ten categories over a map painted one color is the most common visible defect in a new catalog. Verify with a query:
 
@@ -339,6 +356,7 @@ Per collection:
 
 * The default style renders visible data at the full extent. A blank map or a barely-visible tint is a failure.
 * Every legend entry corresponds to values that exist in the data.
+* Zoom in on a polygon or line collection. No dots sit on the outlines, and every `circle` layer on a polygon or line source has a `["geometry-type"]` filter.
 * The bbox is tight. One outlier row dragging the extent into the next state makes every thumbnail useless.
 * The first PMTiles load is small enough to open on a laptop, and the data is still complete at the target zoom.
 * The thumbnail shows data rather than basemap. Hand off to the `portolan-thumbnails` skill when the generated thumbnail is not good enough.
