@@ -77,7 +77,7 @@ def test_a_good_style_has_no_findings(archive):
 CASES = {
     "missing column": ({"type": "fill", "paint": {"fill-color": ["match", ["get", "nope"], "a", "#111", "#ccc"]}}, {}, "no column nope"),
     "wrong layer name": ({**GOOD, "source-layer": "b"}, {}, "source-layer is b"),
-    "repeated label": ({"type": "fill", "paint": {"fill-color": ["match", ["get", "kind"], "a", "#111", "a", "#222", "#ccc"]}}, {}, "repeat"),
+    "repeated label": ({"type": "fill", "paint": {"fill-color": ["match", ["get", "kind"], "a", "#111", "a", "#111", "#ccc"]}}, {}, "repeat"),
     "mixed labels": ({"type": "fill", "paint": {"fill-color": ["match", ["get", "code"], 1, "#111", "x", "#222", "#ccc"]}}, {}, "all integers or all strings"),
     "float labels": ({"type": "fill", "paint": {"fill-color": ["match", ["get", "code"], 1.5, "#111", 2, "#222", "#ccc"]}}, {}, "all integers or all strings"),
     "text labels on a number": ({"type": "fill", "paint": {"fill-color": ["match", ["get", "code"], "1", "#111", "2", "#222", "#ccc"]}}, {}, "no branch applies"),
@@ -639,3 +639,18 @@ def test_an_unusable_table_stops(ct, tmp_path):
         ct.read_table(p)
     for part in ("letters, digits", "title is empty", "six hexadecimal", "value 1 is in the table twice"):
         assert part in str(e.value)
+
+
+@pytest.mark.parametrize("labels", [("a", "a"), (1, "1")])
+def test_conflicting_match_colors_require_a_choice(archive, labels):
+    color = ["match", ["get", "kind"], labels[0], "#111", labels[1], "#222", "#ccc"]
+    s = style({"type": "fill", "paint": {"fill-color": color}})
+    before = copy.deepcopy(s)
+    r = run(archive, s, fix=True)
+    assert s == before
+    assert "different outputs" in found(r, "ERROR")[0]
+
+
+def test_constant_comparison_does_not_crash_ramp_check(archive):
+    s = style({"type": "fill", "filter": ["==", 1, 1], "paint": {"fill-color": RAMP_V}})
+    assert run(archive, s, fix=True).rows

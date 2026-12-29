@@ -243,7 +243,7 @@ python3 "$SKILL/scripts/lint_style.py" parcels/
 python3 "$SKILL/scripts/lint_style.py" parcels/ --fix
 ```
 
-It finds source URLs and layers that do not exist, wrong zoom ranges, columns that are not in the tiles, `match` and `step` expressions that MapLibre refuses, missing values in black, paint that nobody can see, circles on vertices, and labels with no fonts. `--fix` repairs the defects that have one right answer, and does not change a color that you chose. When a `match` has a label twice, the first one stays. It reports a layer with an old-style filter, such as `["==", "class", 11]`, and leaves it for you. Read the diff, and then run `portolan check --fix`, because the size and the checksum of the file changed.
+It finds source URLs and layers that do not exist, wrong zoom ranges, columns that are not in the tiles, `match` and `step` expressions that MapLibre refuses, missing values in black, paint that nobody can see, circles on vertices, and labels with no fonts. `--fix` repairs the defects that have one right answer, and does not change a color that you chose. When a `match` has a label twice with the same output, the duplicate is removed. If the outputs differ, choose which one to keep. It reports a layer with an old-style filter, such as `["==", "class", 11]`, and leaves it for you. Read the diff, and then run `portolan check --fix`, because the size and the checksum of the file changed.
 
 To find the collections of an old catalog whose maps say nothing, list the styles with one color for all features:
 

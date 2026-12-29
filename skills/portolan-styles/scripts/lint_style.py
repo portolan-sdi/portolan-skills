@@ -69,7 +69,7 @@ def filled(test, result=True):
     if op in ("==", "!=") and len(a) == 2:
         if is_get(a[0]) and a[1] is None and (op == "!=") == result:
             return {a[0][1]}
-        if a[0][:1] == ["typeof"] and is_get(a[0][1]) and a[1] == "number" and (op == "==") == result:
+        if isinstance(a[0], list) and len(a[0]) == 2 and a[0][0] == "typeof" and is_get(a[0][1]) and a[1] == "number" and (op == "==") == result:
             return {a[0][1][1]}
     return set()
 
@@ -185,16 +185,19 @@ def as_text(v):
 
 
 def drop_duplicates(match):
-    """Remove labels that an earlier branch already has. Returns how many."""
-    seen, out, dropped = set(), [], 0
+    """Remove repeated labels with equal outputs. Raise on conflicting outputs."""
+    seen, out, dropped = {}, [], 0
     for label, value in zip(match[2:-1:2], match[3:-1:2]):
         many = label if isinstance(label, list) else [label]
         keep = []
         for x in many:
-            if (type(x) is str, x) in seen:
+            key = (type(x) is str, x)
+            if key in seen:
+                if seen[key] != value:
+                    raise ValueError("a repeated label has different outputs")
                 dropped += 1
             else:
-                seen.add((type(x) is str, x))
+                seen[key] = value
                 keep.append(x)
         if keep:
             out += [keep if isinstance(label, list) else keep[0], value]
@@ -320,23 +323,33 @@ def check_expressions(layer, fields, r):
 
 def check_match(m, fields, where, r):
     many = list(labels(m))
+    if any(not isinstance(x, (str, int, float, bool)) for x in many):
+        r.add("ERROR", where, "match labels must be all integers or all strings")
+        return
     text = [isinstance(x, str) for x in many]
     whole = all(isinstance(x, str) or not isinstance(x, bool) and float(x).is_integer() for x in many)
-    if (any(text) and not all(text)) or not whole:
-        def to_text():
-            if m[1][0] != "to-string":
-                m[1] = ["to-string", m[1]]
-            m[2:-1:2] = [[as_text(v) for v in x] if isinstance(x, list) else as_text(x) for x in m[2:-1:2]]
-        r.repair("ERROR", where, "match labels must be all integers or all strings, or the style does not load", to_text)
+    converted = (any(text) and not all(text)) or not whole
+    proposed = copy.deepcopy(m)
+    if converted:
+        if not isinstance(proposed[1], list) or proposed[1][:1] != ["to-string"]:
+            proposed[1] = ["to-string", proposed[1]]
+        proposed[2:-1:2] = [[as_text(v) for v in x] if isinstance(x, list) else as_text(x) for x in proposed[2:-1:2]]
+    try:
+        copies = drop_duplicates(proposed)
+    except ValueError:
+        r.add("ERROR", where, "match labels repeat with different outputs. Choose which output to keep")
+        return
+    if converted:
+        r.repair("ERROR", where, "match labels must be all integers or all strings, or the style does not load",
+                 lambda: m.__setitem__(slice(None), proposed))
+    elif copies:
+        r.repair("ERROR", where, "%d match labels repeat an earlier one, or the style does not load" % copies,
+                 lambda: m.__setitem__(slice(None), proposed))
     elif fields and is_get(m[1]):
         kind = str(fields.get(m[1][1], "")).lower()
         if (kind == "number" and all(text)) or (kind == "string" and not any(text)):
             r.add("ERROR", where, "%s is a %s in the tiles, and the match labels are not, so no branch applies"
                   % (m[1][1], kind))
-    copies = drop_duplicates(copy.deepcopy(m))
-    if copies:
-        r.repair("ERROR", where, "%d match labels repeat an earlier one, or the style does not load" % copies,
-                 lambda: drop_duplicates(m))
 
 
 def check_paint(layer, layers, r):
