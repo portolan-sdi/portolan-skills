@@ -18,23 +18,35 @@ import sys
 from pathlib import Path
 
 TITLE = "drift: skills differ from the pinned upstreams"
-BODY = """## What happened?
+BODY = """### What happened?
 
 The weekly drift check found a difference between the skills and the pinned upstreams.
-For each finding, read what changed upstream and fix the skills that describe it. Then move the pin in `pins.toml` and run `uv run scripts/fill_versions.py`.
-The next clean run closes this issue.
 
-## What did you expect?
+### Why it matters
 
-`uv run scripts/check_drift.py --mode cron` exits 0.
+The skills may describe commands or behavior that an updated tool no longer supports.
 
-## Minimal reproduction
+### Priority
+
+P2
+
+### How to reproduce
+
+Run `uv run scripts/check_drift.py --mode cron`.
 
 ```
 {report}
 ```
 
-## Version
+### Implementation notes
+
+For each finding, read what changed upstream and fix the skills that describe it. Then move the pin in `pins.toml` and run `uv run scripts/fill_versions.py`.
+
+### How to confirm the fix
+
+`uv run scripts/check_drift.py --mode cron` exits 0. The next clean run closes this issue.
+
+### Version
 
 See `pins.toml` on `main`.
 """
@@ -52,7 +64,7 @@ def sync(report: str, failed: bool, gh=run_gh) -> None:
     if failed and number:
         gh("issue", "edit", number, "--body", body)
     elif failed:
-        gh("issue", "create", "--title", TITLE, "--label", "bug", "--body", body)
+        gh("issue", "create", "--title", TITLE, "--label", "bug", "--label", "automated", "--label", "P2", "--body", body)
     elif number:
         gh("issue", "close", number, "--comment", "The latest drift check found no difference.")
 

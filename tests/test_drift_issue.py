@@ -33,7 +33,13 @@ def calls(issue, open_issues, failed):
 def test_a_finding_opens_an_issue(issue):
     [args] = calls(issue, [], failed=True)
     assert args[:2] == ("issue", "create")
-    assert "the report" in args[args.index("--body") + 1]
+    body = args[args.index("--body") + 1]
+    assert "the report" in body
+    assert [args[i + 1] for i, arg in enumerate(args) if arg == "--label"] == ["bug", "automated", "P2"]
+    assert [line for line in body.splitlines() if line.startswith("### ")] == [
+        "### What happened?", "### Why it matters", "### Priority", "### How to reproduce",
+        "### Implementation notes", "### How to confirm the fix", "### Version",
+    ]
 
 
 def test_a_finding_updates_the_open_issue(issue):
