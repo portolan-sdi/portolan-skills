@@ -20,10 +20,11 @@ The exported credentials expire. For a long upload, use the [AWS profile](../SKI
 
 ## Before the full run
 
-1. Write two files, one small and one of the usual size. Read both back without credentials, and compare the checksums.
-2. Write a list of every file with its size and sha256. Upload from this list, and mark each file that is done, so that a second run continues where the first stopped.
-3. Give each run its own id, and never use an id twice. Otherwise the record of a new run hides what an old one did.
-4. For paid machines, calculate the cost of the full run from the test, and make the script stop when the cost passes the limit that the user set.
+1. List the product with `aws s3 ls s3://{org}/{product}/`. This shows that the credentials and the address are right before you send any data.
+2. Write two files, one small and one of the usual size. Read both back without credentials, and compare the checksums.
+3. Write a list of every file with its size and sha256. Upload from this list, and mark each file that is done, so that a second run continues where the first stopped.
+4. Give each run its own id, and never use an id twice. Otherwise the record of a new run hides what an old one did.
+5. For paid machines, calculate the cost of the full run from the test, and make the script stop when the cost passes the limit that the user set.
 
 Keep these lists and logs out of the public product.
 

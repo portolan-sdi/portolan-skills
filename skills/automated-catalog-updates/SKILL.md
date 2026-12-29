@@ -47,7 +47,7 @@ GitHub turns off a scheduled workflow in a public repository after 60 days with 
 
 ## Dates in the metadata
 
-Each run sets `updated` to the time of the run on every catalog and collection that it checked, also when the source had not changed (PORTO-CORE-057). Publish that change as metadata, without a new version of the data. A reader can then tell a mirror that is checked every day from one that nobody maintains. Leave `updated` alone on a collection that the run skipped or failed to check.
+Each run of a job that keeps the mirror in sync sets `updated` to the time of the run on every catalog and collection that it checked, also when the source had not changed (PORTO-CORE-057). Publish that change as metadata, without a new version of the data. A reader can then tell a mirror that is checked every day from one that nobody maintains. Leave `updated` alone on a collection that the run skipped or failed to check.
 
 Put the source's own edit date in a separate field on each version asset and on the collection. phl-housing-demo and pergamino-ide-catalog use a prefixed field, `phl:source_updated` and `pergamino:source_updated`. Until the spec defines a common field for this date, choose a name for your catalog and document it.
 

@@ -2,7 +2,7 @@
 
 The publisher puts out a finished set of files, such as `roads_2026-07.zip`, and later puts out a new set. The files of one release should not change. A full rebuild on a schedule is a waste here. Record what you downloaded, and let a scheduled job tell you when the source no longer matches the record.
 
-The job publishes nothing. A new release can bring a new schema, a new licence, or new terms, so a person decides what to do with it.
+The job publishes nothing. A new release can bring a new schema, a new licence, or new terms, so a person decides what to do with it. The job only compares, and copies nothing from the source, so it is not a sync. It leaves `updated` at the time of the last sync.
 
 [global-surface-water](https://github.com/portolan-mirrors/global-surface-water) and [wb-fwi](https://github.com/nlebovits/wb-fwi) follow this design.
 

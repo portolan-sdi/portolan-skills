@@ -15,7 +15,7 @@ Ask for required information that the user has not given. Never guess an email a
 
 Grade the catalog first with the [`catalog-grader`](../catalog-grader/SKILL.md) skill and its `--registry-submission` option. The registry accepts a grade of B or better, and it is quicker to fix the findings before the review.
 
-Then use the submission method that the user prefers.
+Then use the submission method that the user prefers. A pull request needs the sections of the [organization's template](https://github.com/portolan-sdi/portolan-ops/blob/main/templates/PULL_REQUEST_TEMPLATE.md), and `gh pr create --body` does not add them. Ask the user to write the summary and to tick the box about the policies, because the template wants a person to do both.
 
 If the catalog replaces one that is already listed, decide first whether it keeps its id. A catalog that only moves to another address keeps its id and gets a new URL. A catalog with a different scope or publisher gets its own id, and the old entry is deprecated.
 
