@@ -6,11 +6,10 @@ import importlib.util
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
-
-np = pytest.importorskip("numpy")
-rasterio = pytest.importorskip("rasterio")
-from rasterio.transform import from_origin  # noqa: E402
+import rasterio
+from rasterio.transform import from_origin
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "skills/portolan-bootstrap/scripts"
 
@@ -81,6 +80,52 @@ def test_a_changed_grid_is_found(tmp_path, capsys, options, problem):
     code, record = run(capsys, write(tmp_path / "a.tif"), write(tmp_path / "b.tif", **options))
     assert code == 1
     assert problem in record["problems"]
+
+
+def test_a_dropped_mask_is_found(tmp_path, capsys):
+    a, b = (write(tmp_path / n, nodata=None) for n in ("a.tif", "b.tif"))
+    mask = np.full(CLASSES.shape, 255, dtype="uint8")
+    mask[:10, :10] = 0
+    with rasterio.open(a, "r+") as ds:
+        ds.write_mask(mask)
+    code, record = run(capsys, a, b)
+    assert code == 1
+    assert record["problems"] == ["band 1: the mask differs at 100 pixels"]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "problem"),
+    [("scales", (0.1,), "scales differs"), ("offsets", (-50.0,), "offsets differs"), ("units", ("m",), "units differs")],
+)
+def test_dropped_band_metadata_is_found(tmp_path, capsys, name, value, problem):
+    a, b = write(tmp_path / "a.tif"), write(tmp_path / "b.tif")
+    with rasterio.open(a, "r+") as ds:
+        setattr(ds, name, value)
+    code, record = run(capsys, a, b)
+    assert code == 1
+    assert record["problems"] == [problem]
+
+
+def two_bands(path: Path, *names: str) -> str:
+    profile = {"driver": "GTiff", "height": 4, "width": 4, "count": 2, "dtype": "uint8",
+               "crs": "EPSG:4326", "transform": from_origin(10, 50, 0.01, 0.01)}
+    with rasterio.open(path, "w", **profile) as ds:
+        ds.write(np.ones((2, 4, 4), dtype="uint8"))
+        for band, name in enumerate(names, start=1):
+            ds.set_band_description(band, name)
+    return str(path)
+
+
+@pytest.mark.parametrize("names", [("2002", "2001"), ()])
+def test_swapped_or_dropped_band_names_are_found(tmp_path, capsys, names):
+    code, record = run(capsys, two_bands(tmp_path / "a.tif", "2001", "2002"), two_bands(tmp_path / "b.tif", *names))
+    assert code == 1
+    assert record["problems"] == ["descriptions differs"]
+
+
+def test_band_names_that_the_source_lacks_may_be_added(tmp_path, capsys):
+    code, _ = run(capsys, two_bands(tmp_path / "a.tif"), two_bands(tmp_path / "b.tif", "2001", "2002"))
+    assert code == 0
 
 
 def test_equal_nan_pixels_do_not_differ(tmp_path, capsys):

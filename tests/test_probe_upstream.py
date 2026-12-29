@@ -27,11 +27,12 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         return self.path.split("/")[1]
 
     def cors(self):
-        if self.kind == "nocors":
+        if self.kind in ("nocors", "bare"):
             return
         self.send_header("Access-Control-Allow-Origin", "*")
         if self.command == "OPTIONS":
-            self.send_header("Access-Control-Allow-Headers", self.headers.get("Access-Control-Request-Headers", ""))
+            asked = "Range" if self.kind == "preflight-headers" else self.headers.get("Access-Control-Request-Headers", "")
+            self.send_header("Access-Control-Allow-Headers", asked)
         elif self.kind != "noexpose":
             self.send_header("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, ETag")
 
@@ -39,9 +40,13 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         if self.kind == "missing":
             self.send_error(404)
             return
-        if self.kind == "redirect":
+        if self.kind in ("redirect", "redirect-to-less"):
             self.send_response(302)
-            self.send_header("Location", "/good/a.parquet")
+            self.send_header("Location", "/good/a.parquet" if self.kind == "redirect" else "/bare/a.parquet")
+            # Headers of the redirect say nothing about the file.
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Expose-Headers", "*")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -50,7 +55,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         self.send_response(206 if ranged else 200)
         if ranged:
             self.send_header("Content-Range", f"bytes 0-{size - 1}/{SIZE}")
-        if self.kind != "norange":
+        if self.kind not in ("norange", "bare"):
             self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(size if self.kind != "badhead" or ranged else 7))
         self.cors()
@@ -61,7 +66,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_OPTIONS(self):
-        self.send_response(403 if self.kind == "nocors" else 200)
+        self.send_response(403 if self.kind in ("nocors", "bare", "preflight-status") else 200)
         self.cors()
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -101,6 +106,9 @@ def test_every_capability_passes(base):
         ("norange", {"range", "accept-ranges"}),
         ("noexpose", {"cors-expose"}),
         ("badhead", {"head-size"}),
+        ("preflight-headers", {"cors-preflight"}),
+        ("preflight-status", {"cors-preflight"}),
+        ("redirect-to-less", {"accept-ranges", "cors-read", "cors-expose", "cors-preflight"}),
     ],
 )
 def test_only_the_missing_capability_fails(base, kind, failed):

@@ -20,7 +20,7 @@ the fields whose source gives no meaning. With --data the output also has:
   missing_from_data     source fields that the file does not have
   unmatched_codes       for each coded field, values with no label, and rows
 
-exit: 0 ok, 1 undocumented fields or unmatched codes, 2 source not readable
+exit: 0 ok, 1 undocumented fields or unmatched codes, 2 source or FILE not readable
 """
 
 from __future__ import annotations
@@ -210,7 +210,13 @@ def main(argv: list[str] | None = None) -> int:
         ],
     }
     if args.data:
-        result |= compare(fields, args.data)
+        import duckdb
+
+        try:
+            result |= compare(fields, args.data)
+        except duckdb.Error as exc:
+            print(f"cannot read the data: {exc}", file=sys.stderr)
+            return 2
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 1 if result["undocumented"] or result.get("unmatched_codes") else 0
 

@@ -5,16 +5,23 @@
 # ///
 """Stop a publish when a collection has no settled redistribution decision.
 
-usage: check_rights.py CATALOG_DIR [--public-base URL]
+usage: check_rights.py CATALOG_DIR [--public-base URL]...
 
 Reads the `rights` block in .portolan/metadata.yaml beside each
 collection.json. Reports a problem when the block is missing or incomplete, when
 its status is unresolved, or when its decision does not allow the files that
 the collection hosts. The fields are described in reference/rights.md.
 
-A file counts as hosted when its href is relative or starts with the public
+A file counts as hosted when its href is relative or starts with a public
 URL of the catalog. The script reads that URL from the root `self` link.
-Pass --public-base when the catalog has no `self` link.
+Pass --public-base when the catalog has no `self` link, and once more for
+each other address of your storage. When no URL is known, a collection that
+may only link to the data fails, because the script cannot tell your bucket
+from the publisher's.
+
+A data file counts whatever its role says, and so do tiles behind a
+`rel: pmtiles` link. Styles, thumbnails, documents, and the
+`collection-mirror` index of items do not count.
 
 exit: 0 every collection is settled, 1 problems found, 2 no collection found
 """
@@ -22,7 +29,9 @@ exit: 0 every collection is settled, 1 problems found, 2 no collection found
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -32,18 +41,59 @@ import yaml
 STATUSES = ("explicit", "inferred", "unresolved", "publisher-confirmed")
 DECISIONS = ("allowed", "conditional", "not-allowed", "linked-only")
 SCOPES = ("portal", "dataset", "service")
+LINK_ONLY = ("not-allowed", "linked-only")
 # Files that the catalog's own authors make. Hosting them republishes no data.
 OWN_ROLES = {"thumbnail", "style", "metadata"}
+DATA_SUFFIXES = (
+    ".parquet", ".geoparquet", ".pmtiles", ".mbtiles", ".tif", ".tiff", ".vrt", ".nc", ".zarr",
+    ".gpkg", ".geojson", ".geojsonl", ".fgb", ".shp", ".dbf", ".gdb", ".kml", ".kmz", ".gml",
+    ".csv", ".tsv", ".xlsx", ".xls", ".las", ".laz", ".zip", ".gz", ".7z", ".tar",
+)
+DATA_TYPES = re.compile(r"parquet|pmtiles|tiff|geopackage|geo\+json|flatgeobuf|zip|csv|netcdf|zarr")
+PLACEHOLDER = re.compile(r"(todo|tbd|fixme|xxx)(\W.*)?|unknown|none|n/a|\W+", re.IGNORECASE | re.DOTALL)
 
 
-def is_hosted(href: str, base: str | None) -> bool:
-    if not urlsplit(href).scheme:
-        return True
-    return bool(base) and href.startswith(base)
+def filled(value: object) -> bool:
+    text = "" if value is None else str(value).strip()
+    return bool(text) and not PLACEHOLDER.fullmatch(text)
 
 
-def hosted_files(collection_file: Path, base: str | None) -> list[str]:
-    """Names of the data files that this collection and its items host."""
+def is_date(value: object) -> bool:
+    try:
+        datetime.datetime.fromisoformat(str(value).strip())
+    except ValueError:
+        return False
+    return True
+
+
+def is_data(entry: dict) -> bool:
+    path = urlsplit(entry.get("href") or "").path.rstrip("/").lower()
+    return path.endswith(DATA_SUFFIXES) or bool(DATA_TYPES.search((entry.get("type") or "").lower()))
+
+
+def data_hrefs(doc: dict) -> list[str]:
+    """Addresses of the data files that one collection or item names."""
+    found, mirrors = [], set()
+    for asset in (doc.get("assets") or {}).values():
+        roles = set(asset.get("roles") or [])
+        hrefs = [asset.get("href") or ""]
+        hrefs += [a.get("href") or "" for a in (asset.get("alternate") or {}).values() if isinstance(a, dict)]
+        if "collection-mirror" in roles and "data" not in roles:
+            mirrors.update(hrefs)
+        elif is_data(asset) or not roles & OWN_ROLES:
+            found += hrefs
+    for link in doc.get("links") or []:
+        if link.get("rel") == "pmtiles" or is_data(link):
+            found.append(link.get("href") or "")
+    return [h for h in dict.fromkeys(found) if h and h not in mirrors]
+
+
+def is_absolute(href: str) -> bool:
+    return bool(urlsplit(href).scheme or urlsplit(href).netloc)
+
+
+def collection_files(collection_file: Path) -> list[str]:
+    """Addresses of the data files that this collection and its items name."""
     folder = collection_file.parent
     nested = {p.parent for p in folder.rglob("collection.json")} - {folder}
     found = []
@@ -56,16 +106,11 @@ def hosted_files(collection_file: Path, base: str | None) -> list[str]:
             continue
         if not isinstance(doc, dict) or doc.get("type") not in ("Collection", "Feature"):
             continue
-        for asset in (doc.get("assets") or {}).values():
-            roles = set(asset.get("roles") or [])
-            if roles and roles <= OWN_ROLES:
-                continue
-            if is_hosted(asset.get("href", ""), base):
-                found.append(asset["href"])
+        found += data_hrefs(doc)
     return found
 
 
-def check(rights: object, hosted: list[str]) -> list[str]:
+def check(rights: object, files: list[str], bases: tuple[str, ...] = ()) -> list[str]:
     if not rights:
         return ["no `rights` block in .portolan/metadata.yaml"]
     if not isinstance(rights, dict):
@@ -81,9 +126,11 @@ def check(rights: object, hosted: list[str]) -> list[str]:
     if not statements:
         problems.append("no statement is recorded")
     for i, s in enumerate(statements, 1):
-        missing = [k for k in ("url", "text", "said_by", "seen") if not s.get(k)]
+        missing = [k for k in ("url", "text", "said_by", "seen") if not filled(s.get(k))]
         if missing:
             problems.append(f"statement {i} has no {', '.join(missing)}")
+        if "seen" not in missing and not is_date(s["seen"]):
+            problems.append(f"statement {i}: seen is not a date: {s['seen']!r}")
         if s.get("covers") not in SCOPES:
             problems.append(f"statement {i}: covers must be one of {', '.join(SCOPES)}")
     if status == "explicit" and not any(s.get("covers") == "dataset" for s in statements):
@@ -95,14 +142,22 @@ def check(rights: object, hosted: list[str]) -> list[str]:
     value = decision["decision"]
     if value not in DECISIONS:
         problems.append(f"decision must be one of {', '.join(DECISIONS)}, not {value!r}")
-    if value in ("not-allowed", "linked-only") and hosted:
+    hosted = [f for f in files if not is_absolute(f) or f.startswith(bases)]
+    if value in LINK_ONLY and not bases and any(is_absolute(f) for f in files):
+        problems.append(
+            f"decision is {value}, but the public URL of the catalog is not known, so the script "
+            "cannot tell your files from the publisher's. Pass --public-base"
+        )
+    if value in LINK_ONLY and hosted:
         shown = ", ".join(hosted[:3]) + (f" and {len(hosted) - 3} more" if len(hosted) > 3 else "")
         problems.append(f"decision is {value}, but the collection hosts {shown}")
-    if value == "conditional" and not decision.get("conditions"):
+    if value == "conditional" and not filled(decision.get("conditions")):
         problems.append("decision is conditional, but no conditions are recorded")
-    missing = [k for k in ("basis", "decided_by", "decided_on") if not decision.get(k)]
+    missing = [k for k in ("basis", "decided_by", "decided_on") if not filled(decision.get(k))]
     if missing:
         problems.append(f"the decision has no {', '.join(missing)}")
+    if "decided_on" not in missing and not is_date(decision["decided_on"]):
+        problems.append(f"decided_on is not a date: {decision['decided_on']!r}")
     return problems
 
 
@@ -122,9 +177,10 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("catalog", type=Path)
-    parser.add_argument("--public-base")
+    parser.add_argument("--public-base", action="append", default=[], metavar="URL")
     args = parser.parse_args(argv)
-    base = args.public_base.rstrip("/") + "/" if args.public_base else public_base(args.catalog)
+    named = [b.strip().rstrip("/") + "/" for b in args.public_base if b.strip()]
+    bases = tuple(dict.fromkeys([*named, *filter(None, [public_base(args.catalog)])]))
 
     collections = sorted(args.catalog.rglob("collection.json"))
     if not collections:
@@ -138,9 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         if meta.is_file():
             try:
                 rights = (yaml.safe_load(meta.read_text(encoding="utf-8")) or {}).get("rights")
-            except (yaml.YAMLError, AttributeError) as exc:
+            except (yaml.YAMLError, AttributeError, ValueError) as exc:
                 problems = [f"cannot read {meta.name}: {exc}"]
-        problems = problems or check(rights, hosted_files(path, base))
+        problems = problems or check(rights, collection_files(path), bases)
         for problem in problems:
             print(f"{path.parent.relative_to(args.catalog)}: {problem}")
         failed += bool(problems)

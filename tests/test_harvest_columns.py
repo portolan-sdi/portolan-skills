@@ -98,6 +98,15 @@ def test_an_unusable_answer_exits_2(tmp_path, body):
     assert hc.main(["arcgis", str(path)]) == 2
 
 
+@pytest.mark.parametrize("content", [None, b"not parquet"])
+def test_an_unreadable_data_file_exits_2(capsys, tmp_path, content):
+    path = tmp_path / "missing.parquet"
+    if content:
+        path.write_bytes(content)
+    assert hc.main(["arcgis", ARCGIS, "--data", str(path)]) == 2
+    assert "cannot read the data" in capsys.readouterr().err
+
+
 def test_the_request_keeps_the_query_of_the_service():
     url = hc.with_query("https://example.org/ows?map=a", service="WFS")
     assert url == "https://example.org/ows?map=a&service=WFS"
