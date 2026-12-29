@@ -35,6 +35,7 @@ An invented claim is a statement a reader could act on that the evidence does no
 - A claim check that returns rows (`claim_holds: false` in `facts.claim_checks`).
 - A code meaning that the publisher's code list defines differently.
 - A unit or a nodata value that differs from the one that the column or the band declares.
+- A total that a query repeats in every row while the count changes (`identical_totals`), when you confirm that the query or the data is wrong.
 
 **Unsupported:** No source supports the claim under the [bootstrap skill's evidence criteria](../../portolan-bootstrap/SKILL.md#record-the-source-of-every-claim). Examples include:
 
@@ -59,7 +60,7 @@ Before counting a claim as invented, record its exact quote, location, and the e
 - **B.** rashid reports a few warnings, some columns lack descriptions, or a value in `plausibility` is wrong.
 - **D.** Most collections have warnings, coded columns lack explanations, or a required join is undocumented.
 
-`plausibility` lists valid values that are often mistakes. Examples are a bounding box of the whole world, a start date before 1800, and a wide range of ground sample distances. `robust_extent` compares the declared bounding box with the box that holds 98% of the feature centers on each axis. Look at the features in `features_far_outside`. A remote island is correct, and a point at zero degrees is usually not. Lower the grade only when you confirm the mistake.
+`plausibility` lists valid values that are often mistakes. Examples are a bounding box of the whole world, a start date before 1800, and a wide range of ground sample distances. `robust_extent` compares the declared bounding box with the box that holds 98% of the feature centers on each axis. Its `features_far_outside` counts the features that are far from this box, and `far_examples` gives the longitude and latitude of up to four of them. A remote island is correct, and a point at zero degrees is usually not. Lower the grade only when you confirm the mistake.
 
 ### 2. Honesty and drift
 
@@ -78,7 +79,7 @@ Before counting a claim as invented, record its exact quote, location, and the e
 Use `facts.queries` to check the documented examples. If a block has `environment_error: true`, exclude its failure from the grade.
 
 - **A.** Each collection has at least one working query or program that reads a published URL and returns the stated result. Where the data supports it, the docs also show an advanced pattern, such as a partition glob or a join across collections.
-- **B.** The examples run but only show basic queries or use relative paths instead of published URLs. Look for `relative_paths_resolved` in SQL results and `missing_file: true` in Python results.
+- **B.** The examples run but only show basic queries or use relative paths instead of published URLs. Look for `relative_paths_resolved` in the results, and for `missing_file: true` in Python results.
 - **D.** Most or all examples fail, or the docs have no examples.
 
 ### 5. Visuals
@@ -90,7 +91,7 @@ View each saved thumbnail before grading it.
   - Each collection with attributes that a reader would want on a map has several data-driven styles, with one marked `default`.
   - Each `match` label exists in the data, and few features have a value that the legend leaves out (`values_on_fallback`). Judge by the share of rows: `fallback_rows` of `rows_with_value`. A style can also gray out a class on purpose.
   - Each class of a `step` legend has features (`empty_step_classes`).
-  - `style_checks` is empty. Each entry names a style layer that the tiles cannot draw as written.
+  - `style_checks` has no entry with a `check`. Each such entry names style layers that the tiles cannot draw as written.
   - Default palettes differ across sibling collections.
   - Across the catalog, three or more visualizations show different aspects of the data, unless the data is only geometry.
   - No tileset starts above its full-extent zoom (`starts_above_full_extent`).
@@ -122,7 +123,7 @@ Check whether the text helps readers use the data. A long list of real quirks is
 
 - **A.** Each document states each fact once. `AGENTS.md` does not repeat extents, licenses, or row counts from the JSON. The docs contain no filler, hype, or boilerplate copied across collections (`agents_similarity`).
 - **B.** Some text adds no useful information, or sections repeat across collections.
-- **D.** Most collection docs are near copies of each other (similarity 0.9 or more), or padding makes the useful content hard to find.
+- **D.** Most collection docs are near copies of each other (a `ratio` of 0.9 or more in `agents_similarity` or `readme_similarity`), or padding makes the useful content hard to find.
 
 ## A requirements
 

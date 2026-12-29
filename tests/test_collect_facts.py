@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import difflib
 import gzip
 import importlib.util
 import io
 import itertools
 import json
+import random
+import re
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import duckdb
+import jsonschema
 import pytest
-
-duckdb = pytest.importorskip("duckdb")
-Image = pytest.importorskip("PIL.Image")
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "catalog-grader" / "scripts" / "collect_facts.py"
@@ -673,3 +677,379 @@ def test_repeated_thumbnail_missing_links_and_raw_pages(facts_mod, catalog, tmp_
     assert nodes[""]["navigation_links_missing"] == ["alternate", "issues", "about"]
     assert nodes["roads"]["raw_host_links"] == [f"{raw}/roads/", f"{raw}/roads/README.md"]
     assert facts["tools"]["duckdb"] == duckdb.__version__
+
+
+# ------------------------------------------ documented code cannot change files
+
+
+def tree(folder: Path) -> dict:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+SIBLING_AND_OWN = pytest.mark.parametrize("target", ["../rivers", ".", BASE + "rivers"])
+
+
+@SIBLING_AND_OWN
+@pytest.mark.parametrize("copy_limit", [2_000_000_000, 0])
+def test_documented_code_cannot_change_the_catalog(facts_mod, catalog, tmp_path, monkeypatch, target, copy_limit):
+    monkeypatch.setattr(facts_mod, "COPY_LIMIT", copy_limit)
+    # A file system that can clone would hide the fallback for large files.
+    monkeypatch.setattr(facts_mod, "clone", lambda source, target: False)
+    (catalog / "roads" / "README.md").write_text(
+        f"# r\n```sql\nCOPY (SELECT 1 AS a) TO '{target}/new.csv'\n```\n"
+        f"```python\nopen('{target}/made.txt', 'w').write('x')\n```\n"
+        f"```python\nimport os\nos.remove('{target}/README.md')\n```\n"
+    )
+    before = tree(catalog)
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--base-url", BASE)
+    assert [q["ok"] for q in facts["queries"] if q["doc"] == "README.md"] == [True, True, True]
+    assert tree(catalog) == before
+    assert facts["catalog_files_changed"] == []
+
+
+@SIBLING_AND_OWN
+def test_an_overwrite_changes_only_the_copy(facts_mod, catalog, tmp_path, target):
+    (catalog / "roads" / "README.md").write_text(
+        f"# r\n```python\nopen('{target}/thumbnail.png', 'w').write('x')\n```\n"
+        f"```sql\nCOPY (SELECT 1 AS a) TO '{target}/data.parquet'\n```\n"
+        f"```sql\nSELECT count(*) AS n FROM read_parquet('{target}/data.parquet')\n```\n"
+    )
+    before = tree(catalog)
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--base-url", BASE)
+    *_, count = [q for q in facts["queries"] if q["doc"] == "README.md"]
+    # Each block starts with an unchanged copy.
+    assert count["rows"] == [["5"]]
+    assert tree(catalog) == before
+
+
+def test_a_change_to_a_linked_file_is_reported(facts_mod, catalog, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(facts_mod, "COPY_LIMIT", 0)
+    monkeypatch.setattr(facts_mod, "clone", lambda source, target: False)
+    (catalog / "roads" / "README.md").write_text("# r\n```python\nopen('../rivers/thumbnail.png', 'w').write('x')\n```\n")
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links")
+    assert facts["catalog_files_changed"] == [{"file": "rivers/thumbnail.png", "after": "roads/README.md:2"}]
+    assert "rivers/thumbnail.png" in capsys.readouterr().err
+
+
+def test_output_inside_the_catalog(facts_mod, catalog):
+    (catalog / "roads" / "README.md").write_text(f"# r\n```sql\nSELECT count(*) AS n FROM read_parquet('{BASE}roads/data.parquet')\n```\n")
+    facts = collect(facts_mod, catalog, catalog / "facts", "--no-links", "--base-url", BASE)
+    assert facts["summary"]["code_blocks_failed"] == 0
+
+
+@pytest.mark.parametrize("lang", ["python", "bash"])
+def test_the_path_of_the_catalog_leads_to_the_copy(facts_mod, catalog, tmp_path, lang):
+    code = {"python": f"open('{catalog}/rivers/README.md', 'w').write('x')", "bash": f"echo x > {catalog}/rivers/README.md"}[lang]
+    (catalog / "roads" / "README.md").write_text(f"# r\n```{lang}\n{code}\n```\n")
+    before = tree(catalog)
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--run-shell")
+    [block] = [q for q in facts["queries"] if q["doc"] == "README.md"]
+    assert block["ok"] is True and tree(catalog) == before
+
+
+def test_a_folder_replaced_by_a_file_comes_back(facts_mod, catalog, tmp_path):
+    (catalog / "roads" / "README.md").write_text(
+        "# r\n```python\nimport os, shutil\nshutil.rmtree('../rivers')\nopen('../rivers', 'w').write('x')\n```\n"
+        "```python\nprint(len(open('../rivers/data.parquet', 'rb').read()) > 0)\n```\n"
+    )
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links")
+    _, after = [q for q in facts["queries"] if q["doc"] == "README.md"]
+    assert after["stdout"].strip() == "True"
+
+
+@pytest.mark.parametrize("href", ["../README.md", "https://h.example/other/README.md"])
+def test_a_document_outside_the_catalog(facts_mod, catalog, tmp_path, monkeypatch, href):
+    text = "# r\n```sql\nSELECT 1 AS n\n```\n<!-- claim check: SELECT 1 WHERE false -->\n"
+    (catalog.parent / "README.md").write_text(text)
+    real = facts_mod.fetch
+    monkeypatch.setattr(facts_mod, "fetch", lambda ref, *a, **k: facts_mod.Fetched(True, 200, text.encode()) if ref == href else real(ref, *a, **k))
+    edit_json(catalog / "catalog.json", lambda o: next(l for l in o["links"] if l["rel"] == "describedby").update(href=href))
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links")
+    [query] = [q for q in facts["queries"] if q["node"] == "."]
+    assert query["rows"] == [["1"]]
+    assert [c["claim_holds"] for c in facts["claim_checks"] if c["node"] == "."] == [True]
+
+
+def test_a_timed_out_block_stops_its_children(facts_mod, tmp_path):
+    marker = tmp_path / "alive"
+    code = f"(sleep 3; touch {marker}) & wait"
+    out = facts_mod.run_program(["bash", "-c", code], str(tmp_path), 1)
+    assert out["ok"] is False and "timed out" in out["error"]
+    time.sleep(3)
+    assert not marker.exists()
+
+
+# ------------------------------------------------------------ similar documents
+
+
+def similar(facts_mod, monkeypatch, folder, texts, **kwargs):
+    monkeypatch.setattr(facts_mod, "OUT_DIR", folder)
+    nodes = []
+    for n, text in enumerate(texts):
+        (folder / f"{n}.md").write_text(text)
+        nodes.append({"type": "Collection", "path": str(n), "id": f"collection-{n}", "AGENTS.md": {"saved": f"{n}.md"}})
+    return facts_mod.similarity(nodes, "AGENTS.md", **kwargs)
+
+
+TEMPLATE = "The {0}{0}4 stations in zone {0}17 report {0}2{0} readings, from {0}9 sensors at {0}31 sites.\n"
+
+
+@pytest.mark.parametrize("lines", [4, 60])
+def test_templated_documents_score_as_near_copies(facts_mod, monkeypatch, tmp_path, lines):
+    texts = [f"# Guide\n{''.join(TEMPLATE.format(digit) for _ in range(lines))}" for digit in (3, 8)]
+    [pair], _ = similar(facts_mod, monkeypatch, tmp_path, texts)
+    # The rubric compares the ratio of equal characters, not of equal words.
+    a, b = (re.sub(r"\s+", " ", t) for t in texts)
+    assert pair["ratio"] == pytest.approx(difflib.SequenceMatcher(None, a, b, autojunk=False).ratio(), abs=0.03)
+    assert pair["ratio"] > 0.9
+
+
+def test_the_budget_holds_inside_a_pair(facts_mod, monkeypatch, tmp_path):
+    pick = random.Random(2)
+    cells = ["a", "b", "yes", "no", "12"]
+    table = lambda: "".join("| " + " | ".join(pick.choice([*cells, f"x_{pick.randrange(200)}"]) for _ in range(6)) + " |\n" for _ in range(6000))
+    started = time.time()
+    _, coverage = similar(facts_mod, monkeypatch, tmp_path, [table() for _ in range(4)], budget=2)
+    assert time.time() - started < 10
+    assert coverage["pairs_compared"] < coverage["pairs"] == 6
+
+
+# --------------------------------------------------------------- code and paths
+
+
+def test_base_url_without_its_last_slash(facts_mod, catalog, tmp_path):
+    address = BASE.rstrip("/")
+    (catalog / "roads" / "README.md").write_text(
+        f"# r\n```python\nimport duckdb\nBASE = \"{address}\"\nprint(duckdb.sql(f\"SELECT 7 FROM '{{BASE}}/roads/data.parquet' LIMIT 1\").fetchall())\n```\n"
+        f"```sql\nSET VARIABLE base = '{address}';\nSELECT count(*) AS n FROM read_parquet(getvariable('base') || '/roads/data.parquet')\n```\n"
+    )
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--base-url", BASE)
+    py, sql = [q for q in facts["queries"] if q["doc"] == "README.md"]
+    assert "(7,)" in py["stdout"] and sql["rows"] == [["5"]]
+
+
+def test_localize_leaves_longer_addresses(facts_mod, monkeypatch):
+    monkeypatch.setattr(facts_mod, "BASE_URL", BASE)
+    code = "a = 'https://data.example.org/me/cat-two/x'\nb = 'https://data.example.org/me/cat.json'\nc = 'https://data.example.org/me/category'"
+    assert facts_mod.localize(code, "/copy") == code
+    assert facts_mod.localize(f"'{BASE}x' '{BASE.rstrip('/')}'", "/copy") == "'/copy/x' '/copy'"
+
+
+def test_a_local_run_records_relative_paths(facts_mod, catalog, tmp_path):
+    (catalog / "roads" / "README.md").write_text(
+        "# r\n```sql\nSELECT 1 FROM read_parquet('data.parquet')\n```\n"
+        "```python\nimport duckdb\nduckdb.sql(\"SELECT 1 FROM 'data.parquet'\").fetchall()\n```\n"
+        "```python\nopen('../rivers/README.md').read()\n```\n"
+        f"```python\nBASE = '{BASE}'\nurl = BASE + 'roads/data.parquet'\nother = f'{{BASE}}roads/data.parquet'\nprint('data')\n```\n"
+    )
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--base-url", BASE)
+    found = [q.get("relative_paths_resolved") for q in facts["queries"] if q["doc"] == "README.md"]
+    data = [f"data.parquet -> {BASE}roads/data.parquet"]
+    assert found == [data, data, [f"../rivers/README.md -> {BASE}rivers/README.md"], None]
+
+
+# --------------------------------------------------------------------- legends
+
+
+def legend(facts_mod, crawl, tmp_path, select, layer) -> list[dict]:
+    write_parquet(tmp_path / "d.parquet", select)
+    source = str(tmp_path / "d.parquet")
+    styles = [{"key": "s", **facts_mod.style_facts({"layers": [{"id": "x", "type": "fill", **layer}]})}]
+    return facts_mod.legend_checks(crawl, styles, {source: facts_mod.source_columns(crawl, source, source)}, source)
+
+
+def fill(value, *labels) -> dict:
+    return {"paint": {"fill-color": ["match", value, *sum(([label, "#f00"] for label in labels), []), "#ccc"]}}
+
+
+KINDS = "SELECT unnest(['a', 'b', NULL]) AS kind"
+
+
+def test_a_match_in_a_filter_is_no_legend(facts_mod, crawl, tmp_path):
+    flt = ["match", ["get", "kind"], ["ghost"], True, False]
+    assert legend(facts_mod, crawl, tmp_path, KINDS, {"filter": flt, "paint": {"fill-opacity": ["match", ["get", "kind"], "ghost", 1, 0]}}) == []
+
+
+def test_a_default_value_stands_for_missing_values(facts_mod, crawl, tmp_path):
+    column = ["coalesce", ["get", "kind"], "none"]
+    [check] = legend(facts_mod, crawl, tmp_path, KINDS, fill(column, "a", "b", "none"))
+    assert (check["labels_absent_from_data"], check["fallback_rows"], check["rows_with_value"]) == ([], 0, 3)
+    [check] = legend(facts_mod, crawl, tmp_path, "SELECT 'a' AS kind", fill(column, "a", "none"))
+    assert check["labels_absent_from_data"] == ["none"]
+
+
+def test_whole_doubles_as_text(facts_mod, crawl, tmp_path):
+    [check] = legend(facts_mod, crawl, tmp_path, "SELECT unnest([1.0::DOUBLE, 2.5::DOUBLE]) AS n", fill(["to-string", ["get", "n"]], "1", "2.5", "3"))
+    assert (check["labels_absent_from_data"], check["fallback_rows"]) == (["3"], 0)
+
+
+@pytest.mark.parametrize("value", [["concat", ["get", "kind"], "x"], ["coalesce", ["get", "kind"], ["get", "other"]], ["downcase", ["get", "kind"]]])
+def test_a_form_that_cannot_be_evaluated(facts_mod, crawl, tmp_path, value):
+    [check] = legend(facts_mod, crawl, tmp_path, KINDS, fill(value, "ghost"))
+    assert check["not_checked"] and "labels_absent_from_data" not in check
+
+
+def test_step_of_a_default_value(facts_mod, crawl, tmp_path):
+    paint = {"paint": {"fill-color": ["step", ["to-number", ["get", "n"], 0], "#111", 10, "#222"]}}
+    [check] = legend(facts_mod, crawl, tmp_path, "SELECT unnest([20, NULL]) AS n", paint)
+    assert [c["rows"] for c in check["classes"]] == [1, 1]
+
+
+@pytest.mark.parametrize(
+    "status,data,finding",
+    [(404, b"", True), (410, b"", True), (200, b"<html>", True), (403, b"", False), (503, b"", False), (None, b"", False)],
+)
+def test_tiles_that_do_not_open(facts_mod, monkeypatch, crawl, status, data, finding):
+    got = facts_mod.Fetched(status == 200, status, data, error=None if status == 200 else "failed")
+    monkeypatch.setattr(facts_mod, "fetch_range", lambda *a: got)
+    style = {"sources": {"t": {"url": "pmtiles://https://h.example/t.pmtiles"}}, "layers": [{"id": "x", "source": "t", "source-layer": "l", "type": "line"}]}
+    [entry] = facts_mod.style_checks(style, "https://h.example/s.json", lambda t: facts_mod.read_archive(t, 5), set(), [])
+    assert ("check" in entry, "not_checked" in entry) == (finding, not finding)
+
+
+# ------------------------------------------------------------ malformed metadata
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extent": {"spatial": {"bbox": "all"}, "temporal": {"interval": [5]}}},
+        {"table:columns": "none"},
+        {"table:columns": ["kind", "n"]},
+        {"assets": {"data": "data.parquet"}},
+        {"providers": ["me"]},
+        {"links": "none"},
+        {"links": ["x"]},
+        {"links": [{"rel": "describedby"}, {"rel": "icon"}]},
+        {"summaries": [1], "description": 5, "stac_extensions": 3},
+        {"bands": ["red"], "item_assets": {"a": {"bands": ["red"]}}},
+        {"assets": {"thumbnail": {"roles": ["thumbnail"]}, "style": {"roles": "style"}}},
+    ],
+)
+def test_malformed_metadata_is_recorded(facts_mod, catalog, tmp_path, change):
+    edit_json(catalog / "roads" / "collection.json", lambda o: o.update(change))
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--no-code")
+    nodes = {n["path"]: n for n in facts["nodes"]}
+    assert set(nodes) == {"", "roads", "rivers"}
+    assert nodes["roads"]["facts_errors"]
+    assert "facts_errors" not in nodes["rivers"]
+    assert nodes["rivers"]["legend_checks"] and nodes["rivers"]["plausibility"]
+
+
+@pytest.mark.parametrize("text", ["[]", "3", "null", "{"])
+def test_a_document_that_is_no_object(facts_mod, catalog, tmp_path, text):
+    (catalog / "roads" / "collection.json").write_text(text)
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--no-code")
+    assert {n["path"] for n in facts["nodes"]} == {"", "rivers"}
+    assert [e["href"] for e in facts["crawl_errors"]] == [str(catalog / "roads" / "collection.json")]
+
+
+# ----------------------------------------------------------- extent, claims, rashid
+
+
+def test_the_extent_of_a_polar_box(facts_mod, crawl, tmp_path):
+    grid = "SELECT -3000000 + 300000 * (i % 21) AS x, -3000000 + 300000 * (i // 21) AS y FROM range(441) r(i)"
+    write_parquet(tmp_path / "d.parquet", f"SELECT {{'xmin': x, 'ymin': y, 'xmax': x, 'ymax': y}} AS bbox FROM ({grid})")
+    source = str(tmp_path / "d.parquet")
+    columns = facts_mod.source_columns(crawl, source, source)["columns"]
+    # The box reaches the south pole and, in its corners, about 51 degrees south.
+    stated = {"extent": {"spatial": {"bbox": [[-180, -90, 180, -51.5]]}}}
+    got = facts_mod.robust_extent(crawl, stated, source, columns, {"column": "g", "crs": "EPSG:3031"}, source)
+    assert 0.9 < got["declared_to_robust_area"] < 1.5
+
+
+def test_the_distant_features_are_named(facts_mod, crawl, tmp_path):
+    points = "SELECT -71 + (i % 10) / 10.0 AS x, 42 + (i // 10) / 10.0 AS y FROM range(100) r(i) UNION ALL SELECT 0, 0"
+    write_parquet(tmp_path / "d.parquet", f"SELECT {{'xmin': x, 'ymin': y, 'xmax': x, 'ymax': y}} AS bbox FROM ({points})")
+    source = str(tmp_path / "d.parquet")
+    columns = facts_mod.source_columns(crawl, source, source)["columns"]
+    got = facts_mod.robust_extent(crawl, {}, source, columns, {"column": "g", "crs": "OGC:CRS84"}, source)
+    assert (got["features_far_outside"], got["far_examples"]) == (1, [[0.0, 0.0]])
+
+
+@pytest.mark.parametrize("label", ["select-only-valid", "select rows are unique", "with one row per id", "check that we select every row"])
+def test_a_label_that_looks_like_a_query(facts_mod, label):
+    assert facts_mod.claim_sql(f"claim-check: {label}\nSELECT 1 WHERE false;") == "SELECT 1 WHERE false;"
+
+
+def test_the_progress_bar_is_off(facts_mod):
+    out = facts_mod.run_sql("SELECT current_setting('enable_progress_bar') AS bar", "https://h.example/a.md", None, 30)
+    assert out["rows"] == [["False"]]
+
+
+@pytest.mark.parametrize("version,differs", [("0.0.1", True), (None, False)])
+def test_another_rashid_is_reported(facts_mod, tmp_path, capsys, version, differs):
+    fake = tmp_path / "rashid"
+    version = version or facts_mod.RASHID.split("==")[1]
+    fake.write_text(f"#!/bin/sh\n[ \"$1\" = --version ] && echo 'rashid, version {version}' || echo '{{\"error_count\": 0}}'\n")
+    fake.chmod(0o755)
+    out = facts_mod.run_rashid([str(fake)], "x", False, 30)
+    assert out["version_differs"] is differs
+    assert ("describes" in capsys.readouterr().err) is differs
+
+
+# ------------------------------------------------------ every fact reaches facts.json
+
+
+def test_every_fact_reaches_the_output(facts_mod, catalog, tmp_path):
+    roads = catalog / "roads"
+    (roads / "tiles.pmtiles").write_bytes(pmtiles([{"id": "other", "fields": {}}]))
+    style = {"sources": {"t": {"url": "pmtiles://../tiles.pmtiles"}}, "layers": [{"id": "x", "source": "t", "source-layer": "gone", "type": "line"}]}
+    (roads / "styles" / "kind.json").write_text(json.dumps(style))
+    (roads / "README.md").write_text(
+        "# r\n" + "word " * 300 + "\n```sql\nSELECT i AS year, i AS n, 555.5 AS total FROM range(1, 4) r(i)\n```\n"
+    )
+    child = collection(catalog, "lakes", ["road"], png())
+    (catalog / "lakes" / "README.md").write_text("# lakes\n" + "word " * 300)
+    edit_json(catalog / "catalog.json", lambda o: o["links"].append(child))
+    edit_json(roads / "collection.json", lambda o: (o["table:columns"][1].update(unit="km"), o["extent"]["spatial"].update(bbox=[[-180, -90, 180, 90]])))
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links")
+    node = next(n for n in facts["nodes"] if n["path"] == "roads")
+    assert [c["check"] for c in node["style_checks"]] == ["source-layer-missing"]
+    assert node["plausibility"]["world_bbox"] is True
+    assert node["declared_units"] == [{"name": "n", "unit": "km"}]
+    assert [q["identical_totals"] for q in facts["queries"] if q.get("identical_totals")] == [["total"]]
+    assert [(d["node"], d["doc"]) for d in facts["thin_docs"]] == [("rivers", "README.md")]
+
+
+# --------------------------------------------------------------------- the report
+
+
+def report() -> dict:
+    where = {"node": "roads", "file": "docs/roads/README.md", "line": 3}
+    area = {"grade": "B", "summary": "Some columns have no description."}
+    unknown = {"met": None, "evidence": "No repository was given."}
+    return {
+        "schema": "catalog-grader-report/2",
+        "catalog": "./catalog",
+        "publication_url": BASE + "catalog.json",
+        "repo": None,
+        "grade": "C",
+        "conformance": {"result": "not-checked", "errors": None, "warnings": None, "rashid_version": None, "spec_version": "v0.3.0", "limit": "C", "reason": "rashid did not run."},
+        "content": {"grade": "B", "reason": "Every area has a B."},
+        "coverage": {
+            "complete": False, "incomplete_reasons": ["rashid did not run"], "collections_total": 1, "collections_read": ["roads"],
+            "claims_checked": 1, "queries_run": 1, "queries_failed": 0, "unverified": [{"quote": "All 5", "where": where, "reason": "The source did not answer."}],
+        },
+        "invented_claims": 0,
+        "areas": {a: area for a in ("machine-contract", "honesty", "documentation", "access", "visuals", "organization", "maintenance", "concision")},
+        "a_requirements": {"met": False, "requirements": {r: unknown for r in ("git", "ci", "logo", "registry")}},
+        "a_plus": {"awarded": False, "requirements": {r: unknown for r in ("rashid-clean", "candid", "narrative", "experience")}},
+        "computation": ["Limit C", "Lowest area B"],
+        "findings": [
+            {"id": "F1", "area": "machine-contract", "severity": "minor", "kind": "missing", "where": where, "quote": None,
+             "fact": "/nodes/1/table_columns/undescribed", "evidence": "One column has no description.", "fix": "Describe the column."}
+        ],
+    }
+
+
+def test_the_report_schema():
+    schema = json.loads((ROOT / "skills" / "catalog-grader" / "reference" / "report.schema.json").read_text())
+    jsonschema.Draft202012Validator.check_schema(schema)
+    check = jsonschema.Draft202012Validator(schema)
+    assert list(check.iter_errors(report())) == []
+    old = {**report(), "schema": "catalog-grader-report/1"}
+    wrong_limit = {**report(), "conformance": {**report()["conformance"], "limit": "B"}}
+    no_coverage = {k: v for k, v in report().items() if k != "coverage"}
+    for bad in (old, wrong_limit, no_coverage, {**report(), "ceiling": {}}):
+        assert list(check.iter_errors(bad))

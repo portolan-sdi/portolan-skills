@@ -3,9 +3,11 @@ click==8.5.1
 defusedxml==0.7.1
 geopandas==1.1.4
 httpx==0.29.0
+jsonschema==4.26.0
 numpy==2.5.5
 pillow==13.0.0
 pyarrow==27.0.0
 pytest==9.2.0
 pyyaml==6.0.5
+rapidfuzz==4.0.1
 rasterio==1.5.2

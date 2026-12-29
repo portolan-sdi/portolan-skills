@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["duckdb==2.0.0", "pillow>=10", "pyyaml>=6"]
+# dependencies = ["duckdb==2.0.0", "pillow>=10", "pyyaml>=6", "rapidfuzz>=3.10"]
 # ///
 """Collect catalog facts and save source documents and images.
 
@@ -13,6 +13,7 @@ blocks too.
 from __future__ import annotations
 
 import argparse
+import ast
 import concurrent.futures
 import difflib
 import hashlib
@@ -22,20 +23,23 @@ import json
 import os
 import random
 import re
+import shutil
+import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 # Set by --base-url: the address the local catalog will have.
 BASE_URL = ""
 LOCAL_ROOT = ""
+RASHID = "rashid==0.5.2"
 USER_AGENT = "portolan-catalog-grader/1"
 REGISTRY_EXPORT = "https://raw.githubusercontent.com/portolan-sdi/portolan-registry/main/exports/catalogs.json"
 STRUCTURAL_RELS = {"root", "parent", "child", "item", "self", "collection"}
@@ -57,9 +61,8 @@ SCAN_RE = re.compile(r"\bDISTINCT\s+FROM\s+'[^']*'|\b(FROM|JOIN)\s+'([^']+\.[A-Z
 SQL_LANGS = {"sql", "duckdb"}
 # Claim queries return rows that disprove the claim.
 QUERY_START = r"(?:SELECT\b|WITH\s+(?:RECURSIVE\s+)?\"?\w+\"?\s*(?:\([^)]*\)\s*)?AS\b)"
-# A label can contain "select" or "with", so look first at the start of a line
-# and after a colon.
-CLAIM_SQL_RES = [re.compile(rf"{before}({QUERY_START}.*)", re.I | re.S | re.M) for before in (r"(?:^|:)\s*", r"(?<![\w-])")]
+CLAIM_START_RE = re.compile(rf"(?<![\w-]){QUERY_START}", re.IGNORECASE)
+SET_OPERATOR_RE = re.compile(r"\b(UNION|INTERSECT|EXCEPT)(\s+ALL)?(\s+BY\s+NAME)?\s*$", re.IGNORECASE)
 SPATIAL_RE = re.compile(r"\bST_\w+\s*\(", re.IGNORECASE)
 
 
@@ -88,9 +91,18 @@ def to_local(url: str) -> str:
     return local if local == LOCAL_ROOT or local.startswith(LOCAL_ROOT + os.sep) else url
 
 
-def localize(code: str) -> str:
-    """Point code at the local files behind --base-url."""
-    return code.replace(BASE_URL, LOCAL_ROOT + "/") if BASE_URL else code
+def localize(code: str, root: str, paths_only: bool = False) -> str:
+    """Point code at a copy of the local catalog in place of its address or its path."""
+    places = [re.escape(place) for place in ("" if paths_only else BASE_URL.rstrip("/"), LOCAL_ROOT) if place]
+    # Leave a longer address that starts with the same text.
+    return re.sub(rf"(?<![\w./-])(?:{'|'.join(places)})(?![\w.~%-])", lambda _: root, code) if places else code
+
+
+def published(path: str) -> str:
+    """Return the address that a local file will have, when --base-url gives it."""
+    if BASE_URL and path.startswith(LOCAL_ROOT + os.sep):
+        return BASE_URL + os.path.relpath(path, LOCAL_ROOT)
+    return path
 
 
 def resolve(base: str, href: str) -> str:
@@ -109,7 +121,7 @@ def fetch(ref: str, timeout: float = 30, limit: int | None = None) -> Fetched:
             data = Path(ref).read_bytes()
             return Fetched(True, 200, data if limit is None else data[:limit], final=ref)
         except OSError as exc:
-            return Fetched(False, None, error=str(exc))
+            return Fetched(False, 404 if isinstance(exc, FileNotFoundError) else None, error=str(exc))
     req = urllib.request.Request(ref, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -129,7 +141,7 @@ def fetch_range(ref: str, start: int, n: int, timeout: float = 30) -> Fetched:
                 f.seek(start)
                 return Fetched(True, 200, f.read(n), final=ref)
         except (OSError, ValueError, OverflowError) as exc:
-            return Fetched(False, None, error=str(exc))
+            return Fetched(False, 404 if isinstance(exc, FileNotFoundError) else None, error=str(exc))
     req = urllib.request.Request(ref, headers={"User-Agent": USER_AGENT, "Range": f"bytes={start}-{start + n - 1}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -240,9 +252,85 @@ def load_json(ref: str) -> tuple[dict | None, str | None]:
     if not got.ok:
         return None, got.error
     try:
-        return json.loads(got.data), None
-    except ValueError as exc:
+        obj = json.loads(got.data)
+    except (ValueError, RecursionError) as exc:
         return None, f"invalid JSON: {exc}"
+    return (obj, None) if isinstance(obj, dict) else (None, "the document is not a JSON object")
+
+
+def well_formed(obj: dict) -> tuple[dict, list[str]]:
+    """Return a copy without the malformed values, and say what was left out.
+
+    One malformed value then costs one fact, not the whole run.
+    """
+    obj, errors = dict(obj), []
+
+    def is_numbers(value) -> bool:
+        return isinstance(value, list) and all(isinstance(v, (int, float)) for v in value)
+
+    def drop(holder: dict, key: str, where: str, wanted: str) -> None:
+        errors.append(f"{where} is not {wanted}")
+        del holder[key]
+
+    def text(holder: dict, keys: tuple[str, ...], where: str = "") -> None:
+        for key in keys:
+            if holder.get(key) is not None and not isinstance(holder[key], str):
+                drop(holder, key, where + key, "a string")
+
+    def listed(holder: dict, key: str, good, wanted: str, where: str = "") -> None:
+        value = holder.get(key)
+        if value is None:
+            return
+        if not isinstance(value, list):
+            return drop(holder, key, where + key, "a list")
+        holder[key] = [v for v in value if good(v)]
+        if len(holder[key]) < len(value):
+            errors.append(f"{where}{key} has an entry that is not {wanted}")
+
+    def objects(holder: dict, key: str, strings: tuple[str, ...], where: str = "") -> None:
+        listed(holder, key, lambda v: isinstance(v, dict), "an object", where)
+        holder.update({key: [dict(v) for v in holder[key]]} if holder.get(key) else {})
+        for entry in holder.get(key) or []:
+            text(entry, strings, f"{where}{key}/")
+
+    text(obj, ("type", "id", "title", "description", "license", "updated", "partition:glob"))
+    for key in ("stac_extensions", "keywords"):
+        listed(obj, key, lambda v: isinstance(v, str), "a string")
+    objects(obj, "providers", ("name", "url", "email"))
+    objects(obj, "table:columns", ("name", "description", "unit"))
+    objects(obj, "links", ("rel", "href", "type", "title"))
+    listed(obj, "links", lambda link: link.get("href"), "a link with an href")
+    for key in ("bands", "raster:bands"):
+        objects(obj, key, ("name",))
+    for key in ("assets", "item_assets"):
+        if obj.get(key) is not None and not isinstance(obj[key], dict):
+            drop(obj, key, key, "an object")
+        for name, asset in list((obj.get(key) or {}).items()):
+            obj[key] = dict(obj[key])
+            if not isinstance(asset, dict):
+                drop(obj[key], name, f"{key}/{name}", "an object")
+                continue
+            asset = obj[key][name] = dict(asset)
+            text(asset, ("href", "type", "title"), f"{key}/{name}/")
+            listed(asset, "roles", lambda v: isinstance(v, str), "a string", f"{key}/{name}/")
+            for bands in ("bands", "raster:bands"):
+                objects(asset, bands, ("name",), f"{key}/{name}/")
+            if key == "assets" and not asset.get("href"):
+                errors.append(f"assets/{name} has no href")
+                del obj[key][name]
+    for key in ("summaries", "extent"):
+        if obj.get(key) is not None and not isinstance(obj[key], dict):
+            drop(obj, key, key, "an object")
+    extent = obj["extent"] = dict(obj.get("extent") or {})
+    for part, key, good, wanted in (
+        ("spatial", "bbox", lambda v: is_numbers(v) and len(v) in (4, 6), "a list of 4 or 6 numbers"),
+        ("temporal", "interval", lambda v: isinstance(v, list) and len(v) == 2, "a list of 2 times"),
+    ):
+        if extent.get(part) is not None and not isinstance(extent[part], dict):
+            drop(extent, part, f"extent/{part}", "an object")
+        extent[part] = dict(extent.get(part) or {})
+        listed(extent[part], key, good, wanted, f"extent/{part}/")
+    return obj, errors
 
 
 # ------------------------------------------------------------------ markdown
@@ -314,10 +402,24 @@ def parse_markdown(text: str) -> dict:
 
 def claim_sql(comment: str) -> str | None:
     """Return the query in a claim check comment, without its label."""
-    for pattern in CLAIM_SQL_RES:
-        if m := pattern.search(comment):
-            return m.group(1)
-    return None
+    import duckdb
+
+    # A label can contain "select" or "with", so a start on the first line
+    # counts only when DuckDB can parse the text that follows it.
+    first_line = len(comment.split("\n", 1)[0])
+    starts = [m.start() for m in CLAIM_START_RE.finditer(comment)]
+    for start in starts:
+        before = comment[:start]
+        if before.count("(") != before.count(")") or SET_OPERATOR_RE.search(before):
+            continue
+        if start > first_line:
+            return comment[start:]
+        try:
+            duckdb.extract_statements(comment[start:])
+            return comment[start:]
+        except duckdb.Error:
+            continue
+    return comment[starts[0] :] if starts else None
 
 
 def numeric_claims(prose: list[tuple[int, str]], limit: int = 60) -> list[dict]:
@@ -429,37 +531,73 @@ def unfiltered_vertex_circles(layers: list) -> list[str]:
     ]
 
 
-def plain_column(expr) -> str | None:
-    """Return the column when an expression only reads it, and does not change its value."""
-    while isinstance(expr, list) and len(expr) >= 2 and expr[0] in ("to-number", "number", "to-string", "string", "coalesce"):
-        expr = expr[1]
-    return expr[1] if isinstance(expr, list) and len(expr) == 2 and expr[0] == "get" and isinstance(expr[1], str) else None
+def legend_input(expr, labels: list) -> tuple[str, object] | None:
+    """Return the column that an expression reads and the value that stands for NULL.
+
+    Return None for a form that changes the value in another way.
+    """
+    if not isinstance(expr, list) or len(expr) < 2:
+        return None
+    if expr[0] == "get":
+        return (expr[1], None) if len(expr) == 2 and isinstance(expr[1], str) else None
+    if expr[0] not in ("to-number", "number", "to-string", "string", "coalesce"):
+        return None
+    inner = legend_input(expr[1], labels)
+    if inner is None or len(expr) > 3 or any(isinstance(arg, (list, dict)) for arg in expr[2:]):
+        return None
+    column, default = inner
+    if default is None and len(expr) == 3:
+        default = expr[2]
+    # MapLibre turns NULL into "" and 0 here. Without such a label, NULL is a missing value.
+    implied = {"to-string": "", "to-number": 0}.get(expr[0])
+    if default is None and implied in labels:
+        default = implied
+    return column, default
+
+
+def style_legends(layers: list) -> list[dict]:
+    """List the classes that the colors of a style give to a column."""
+    found: list = []
+    for layer in layers:
+        for group in ("paint", "layout"):
+            for key, value in (layer.get(group) or {}).items():
+                if key.endswith("-color"):
+                    walk_expressions(value, found)
+    out: list[dict] = []
+    for e in found:
+        column = get_column(["", *e[1:-1:2]] if e[0] == "case" else e[:2])
+        entry: dict = {"op": e[0], "column": column}
+        if e[0] == "match" and len(e) > 4:
+            stops = [lab for part in e[2:-1:2] for lab in (part if isinstance(part, list) else [part])]
+            source = legend_input(e[1], stops)
+        elif e[0] == "step" and len(e) > 4:
+            stops = e[3::2]
+            source = legend_input(e[1], [0]) if all(isinstance(b, (int, float)) for b in stops) else None
+        elif e[0] == "case":
+            stops, source = [], None
+        else:
+            continue
+        if source is None:
+            # A match on the geometry type or the zoom is not about the data.
+            if column is None:
+                continue
+            entry["not_checked"] = f"the collector cannot evaluate this {e[0]} expression"
+        else:
+            entry.update(column=source[0], default=source[1], stops=stops)
+        same = next((o for o in out if e[0] == "match" and source and "stops" in o and (o["op"], o["column"], o["default"]) == ("match", *source)), None)
+        if same:
+            same["stops"] += [lab for lab in stops if lab not in same["stops"]]
+        elif entry not in out:
+            out.append(entry)
+    return out
 
 
 def style_facts(style: dict) -> dict:
     layers = style.get("layers") or []
     exprs: list = []
-    walk_expressions(layers, exprs)
-    driven: list[dict] = []
-    match_labels: dict[str, list] = {}
-    for e in exprs:
-        col = get_column(e[1]) if e[0] == "match" else get_column(e)
-        driven.append({"op": e[0], "column": col})
-        col = plain_column(e[1]) if e[0] == "match" else None
-        if col and len(e) > 3:
-            labels: list = []
-            for lab in e[2:-1:2]:
-                labels.extend(lab if isinstance(lab, list) else [lab])
-            match_labels.setdefault(col, [])
-            for lab in labels:
-                if lab not in match_labels[col]:
-                    match_labels[col].append(lab)
-    steps: list[dict] = []
-    for e in exprs:
-        col = plain_column(e[1]) if e[0] == "step" and len(e) > 4 else None
-        breaks = e[3::2]
-        if col and all(isinstance(b, (int, float)) for b in breaks) and {"column": col, "breaks": breaks} not in steps:
-            steps.append({"column": col, "breaks": breaks})
+    walk_expressions([[layer.get("paint"), layer.get("layout")] for layer in layers], exprs)
+    driven = [{"op": e[0], "column": get_column(e[1]) if e[0] == "match" else get_column(e)} for e in exprs]
+    legends = style_legends(layers)
     colors: list[str] = []
     for layer in layers:
         for key, val in (layer.get("paint") or {}).items():
@@ -471,8 +609,8 @@ def style_facts(style: dict) -> dict:
         "layer_count": len(layers),
         "layer_types": sorted({layer.get("type") for layer in layers if layer.get("type")}),
         "data_driven": driven,
-        "match_labels": match_labels,
-        "steps": steps,
+        "match_labels": {o["column"]: o["stops"] for o in legends if o["op"] == "match" and "stops" in o},
+        "legends": legends,
         "literal_colors": sorted(set(colors)),
         "unfiltered_vertex_circles": unfiltered_vertex_circles(layers),
     }
@@ -532,32 +670,151 @@ IMPORT_PACKAGES = {
 }
 
 
-def work_dir(doc_ref: str, local_root: str | None) -> str:
-    """Create a scratch directory with links to local catalog files.
+# Documented code gets real copies of the catalog's files up to this many bytes.
+COPY_LIMIT = 2_000_000_000
 
-    The directories above it are copied as links too, so `../` works.
+
+def clone(source: str, target: str) -> bool:
+    """Copy a file without using disk space, where the file system can do that."""
+    try:
+        import fcntl
+
+        with open(source, "rb") as src, open(target, "wb") as dst:
+            fcntl.ioctl(dst.fileno(), 0x40049409, src.fileno())  # FICLONE on Linux
+        return True
+    except (ImportError, OSError):
+        return False
+
+
+def file_state(path: str, copy: bool = False) -> tuple | None:
+    try:
+        info = os.lstat(path) if copy else os.stat(path)
+    except OSError:
+        return None
+    return (info.st_size, info.st_mtime_ns, *((info.st_mode, info.st_ino, info.st_ctime_ns) if copy else ()))
+
+
+class CatalogCopy:
+    """A copy of the local catalog, which documented code can change.
+
+    Files above COPY_LIMIT are links to the real files. A change to one of them
+    cannot be prevented, so it is reported in `changed`.
     """
-    import tempfile
 
-    base = OUT_DIR / "work"
-    base.mkdir(parents=True, exist_ok=True)
-    path = tempfile.mkdtemp(dir=base)
-    if not local_root:
-        return path
-    source = local_root
-    steps = Path(os.path.relpath(os.path.dirname(doc_ref), local_root)).parts
-    for step in [*steps, None]:
-        for name in os.listdir(source):
-            if name == step:
+    def __init__(self, source: str, work: Path, skip: set[str]):
+        self.source, self.work = source, work
+        self.changed: list[dict] = []
+        self.folders: list[str] = []
+        self.originals: dict[str, tuple | None] = {}
+        self.find(source, skip, {os.path.realpath(source)})
+        self.build()
+
+    def build(self) -> None:
+        self.target = tempfile.mkdtemp(prefix="catalog-", dir=self.work)
+        self.copies: dict[str, tuple | None] = {}
+        self.cloned: set[str] = set()
+        self.linked: set[str] = set()
+        for folder in self.folders:
+            os.makedirs(os.path.join(self.target, folder), exist_ok=True)
+        room = min(COPY_LIMIT, shutil.disk_usage(self.work).free // 2)
+        for name, state in sorted(self.originals.items(), key=lambda f: f[1] or (0,)):
+            if clone(os.path.join(self.source, name), os.path.join(self.target, name)):
+                self.cloned.add(name)
+                self.copies[name] = file_state(os.path.join(self.target, name), copy=True)
                 continue
+            room -= state[0] if state else 0
+            if room < 0:
+                self.linked.add(name)
+            self.place(name)
+
+    def find(self, folder: str, skip: set[str], parents: set[str]) -> None:
+        self.folders.append(os.path.relpath(folder, self.source))
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:  # The user cannot read this folder.
+            return
+        for entry in entries:
+            real = os.path.realpath(entry.path)
+            if entry.is_dir():
+                if entry.name != ".git" and real not in skip | parents:
+                    self.find(entry.path, skip, parents | {real})
+            elif entry.is_file():
+                self.originals[os.path.relpath(entry.path, self.source)] = file_state(entry.path)
+
+    def place(self, name: str) -> None:
+        source, target = os.path.join(self.source, name), os.path.join(self.target, name)
+        if os.path.lexists(target):
+            os.unlink(target)
+        if name in self.linked:
+            os.symlink(source, target)
+        elif not (name in self.cloned and clone(source, target)):
             try:
-                os.symlink(os.path.join(source, name), os.path.join(path, name))
-            except OSError:
-                pass
-        if step:
-            source, path = os.path.join(source, step), os.path.join(path, step)
-            os.mkdir(path)
-    return path
+                shutil.copyfile(source, target)
+            except OSError:  # The user cannot read this file, so the code cannot either.
+                Path(target).unlink(missing_ok=True)
+        self.copies[name] = file_state(target, copy=True)
+
+    def restore(self) -> None:
+        """Undo what the last block did to the copy, and look for changes in the catalog."""
+        for name, state in self.originals.items():
+            if (now := file_state(os.path.join(self.source, name))) != state:
+                self.originals[name] = now
+                self.changed.append({"file": name, "after": PLACE})
+                print(f"WARNING: {name} changed in the catalog while {PLACE} ran", file=sys.stderr)
+        try:
+            self.undo()
+        except OSError:  # For example, the block took away the permission of a folder.
+            self.build()
+
+    def undo(self) -> None:
+        known = {os.path.normpath(os.path.join(self.target, f)) for f in self.folders}
+        for folder, folders, names in os.walk(self.target):
+            for name in [*names, *folders]:
+                path = os.path.join(folder, name)
+                expected = path in known if name in folders and not os.path.islink(path) else os.path.relpath(path, self.target) in self.copies
+                if not expected:
+                    shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+            folders[:] = [f for f in folders if os.path.join(folder, f) in known and not os.path.islink(os.path.join(folder, f))]
+        for folder in self.folders:
+            path = os.path.join(self.target, folder)
+            if os.path.islink(path) or os.path.isfile(path):
+                os.unlink(path)
+            os.makedirs(path, exist_ok=True)
+        for name, state in self.copies.items():
+            if file_state(os.path.join(self.target, name), copy=True) != state:
+                self.place(name)
+
+
+CATALOG_COPY: CatalogCopy | None = None
+PLACE = ""
+
+
+def note_place(place: str) -> None:
+    """Remember which block runs, for a report of changed files."""
+    global PLACE
+    PLACE = place
+
+
+def work_dir(doc_ref: str, local_root: str | None) -> tuple[str, str]:
+    """Return the directory to run a document's code in, and the copy of the catalog."""
+    global CATALOG_COPY
+    work = OUT_DIR / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    if not local_root:
+        return tempfile.mkdtemp(dir=work), ""
+    if CATALOG_COPY is None:
+        CATALOG_COPY = CatalogCopy(local_root, work, {str(OUT_DIR), str(work)})
+    folder = os.path.relpath(os.path.dirname(doc_ref), local_root)
+    if is_url(doc_ref) or folder.split(os.sep)[0] == "..":
+        return tempfile.mkdtemp(dir=work), CATALOG_COPY.target
+    path = os.path.normpath(os.path.join(CATALOG_COPY.target, folder))
+    os.makedirs(path, exist_ok=True)
+    return path, CATALOG_COPY.target
+
+
+def restore_copy() -> None:
+    if CATALOG_COPY:
+        CATALOG_COPY.restore()
 
 
 def classify(out: dict, text: str) -> dict:
@@ -566,49 +823,82 @@ def classify(out: dict, text: str) -> dict:
     return out
 
 
-def prepare_sql(code: str, doc_ref: str) -> tuple[str, list[str]]:
-    """Resolve and record relative SQL paths against a published document URL."""
-    rewritten: list[str] = []
-    if not is_url(doc_ref):
-        return localize(code), rewritten
-
-    def fix(m: re.Match) -> str:
+def relative_scans(code: str, doc_ref: str) -> list[tuple[re.Match, str, str]]:
+    """Find the relative paths that a query reads, with the address of each file."""
+    out = []
+    for m in [*READ_FN_RE.finditer(code), *SCAN_RE.finditer(code)]:
         path = m.group(2)
-        if path is None:
-            return m.group(0)
-        if is_url(path) or path.startswith(("s3://", "gs://", "/")):
-            return m.group(0)
-        absolute = urllib.parse.urljoin(doc_ref, path)
-        rewritten.append(f"{path} -> {absolute}")
-        return m.group(0).replace(f"'{path}'", f"'{absolute}'")
+        if path is None or is_url(path) or path.startswith(("s3://", "gs://", "/")):
+            continue
+        if is_url(doc_ref):
+            out.append((m, path, urllib.parse.urljoin(doc_ref, path)))
+        else:
+            out.append((m, path, published(os.path.normpath(os.path.join(os.path.dirname(doc_ref), path)))))
+    return out
 
-    return SCAN_RE.sub(fix, READ_FN_RE.sub(fix, code)), rewritten
+
+def prepare_sql(code: str, doc_ref: str) -> tuple[str, list[str]]:
+    """Record relative SQL paths, and resolve them against a published document URL."""
+    scans = relative_scans(code, doc_ref)
+    if is_url(doc_ref):
+        for m, _, address in sorted(scans, key=lambda scan: -scan[0].start(2)):
+            code = code[: m.start(2)] + address + code[m.end(2) :]
+    return code, list(dict.fromkeys(f"{path} -> {address}" for _, path, address in scans))
+
+
+def python_paths(code: str, doc_ref: str) -> list[str]:
+    """List the relative paths of catalog files that a local document's Python code reads."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    folder = os.path.dirname(doc_ref)
+    nodes = list(ast.walk(tree))
+    is_text = lambda node: isinstance(node, ast.Constant) and isinstance(node.value, str)
+    named = {t.id: n.value.value for n in nodes if isinstance(n, ast.Assign) and is_text(n.value) for t in n.targets if isinstance(t, ast.Name)}
+    out = [f"{path} -> {address}" for n in nodes if is_text(n) for _, path, address in relative_scans(n.value, doc_ref)]
+    for call in (n for n in nodes if isinstance(n, ast.Call)):
+        name = getattr(call.func, "attr", getattr(call.func, "id", ""))
+        if name.endswith("join"):  # The code builds the full address itself.
+            continue
+        for arg in [*call.args, *(k.value for k in call.keywords)]:
+            path = arg.value if is_text(arg) else named.get(arg.id) if isinstance(arg, ast.Name) else None
+            if not path or "\n" in path or "\0" in path or is_url(path) or os.path.isabs(path):
+                continue
+            target = os.path.normpath(os.path.join(folder, path))
+            if os.path.isfile(target):
+                out.append(f"{path} -> {published(target)}")
+    return list(dict.fromkeys(out))
+
+
+def query(sql: str, timeout: int, max_rows: int = 200, spatial: bool = False, cwd: str | None = None) -> dict:
+    """Run SQL in a separate process. The collector's own queries need no copy of the catalog."""
+    job = {"sql": sql, "search_path": cwd or "", "max_rows": max_rows, "spatial": spatial}
+    out = run_program([sys.executable, "-I", "-c", QUERY_RUNNER], cwd, timeout, stdin=json.dumps(job), keep=None)
+    stdout, stderr = out.pop("stdout", ""), out.pop("stderr", "")
+    if "error" not in out:
+        try:
+            out = next(json.loads(line) for line in reversed(stdout.splitlines()) if line.startswith('{"ok"'))
+        except (StopIteration, ValueError):
+            out = {"ok": False, "error": stderr.strip()[-600:] or "query runner returned no result"}
+    return classify(out, out.get("error", ""))
 
 
 def run_sql(code: str, doc_ref: str, local_root: str | None, timeout: int, max_rows: int = 5, spatial: bool = False) -> dict:
-    sql, rewritten = prepare_sql(code, doc_ref)
-    cwd = work_dir(doc_ref, local_root)
-    job = {"sql": sql, "search_path": cwd if local_root else "", "max_rows": max_rows, "spatial": spatial}
+    """Run SQL from a document."""
+    sql, relative = prepare_sql(code, doc_ref)
+    cwd, copy = work_dir(doc_ref, local_root)
     try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-c", QUERY_RUNNER],
-            input=json.dumps(job), capture_output=True, text=True, timeout=timeout, cwd=cwd,
-        )
-        out = next((json.loads(line) for line in reversed(proc.stdout.splitlines()) if line.startswith('{"ok"')), None)
-        out = out or {"ok": False, "error": proc.stderr.strip()[-600:] or "query runner returned no result"}
-    except subprocess.TimeoutExpired:
-        out = {"ok": False, "error": f"timed out after {timeout}s"}
-    except ValueError:
-        out = {"ok": False, "error": "query runner returned no result"}
-    if rewritten:
-        out["relative_paths_resolved"] = rewritten
-    return classify(out, out.get("error", ""))
+        out = query(localize(sql, copy) if copy else sql, timeout, max_rows, spatial, cwd)
+    finally:
+        restore_copy()
+    if relative:
+        out["relative_paths_resolved"] = relative
+    return out
 
 
 def python_packages(code: str) -> list[str]:
     """Infer PyPI packages from imports."""
-    import ast
-
     names: set[str] = set()
     try:
         for node in ast.walk(ast.parse(code)):
@@ -634,52 +924,78 @@ def strip_magics(code: str) -> tuple[str, list[str]]:
     return "\n".join(kept), dropped
 
 
-def run_program(argv: list[str], cwd: str, timeout: int, extra_env: dict | None = None) -> dict:
+def run_program(
+    argv: list[str], cwd: str | None, timeout: int, extra_env: dict | None = None, stdin: str | None = None, keep: int | None = 1500
+) -> dict:
     env = dict(os.environ, MPLBACKEND="Agg", PYTHONDONTWRITEBYTECODE="1", **(extra_env or {}))
     t0 = time.time()
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
-        out = {"ok": proc.returncode == 0, "exit_code": proc.returncode,
-               "stdout": proc.stdout[-1500:], "stderr": proc.stderr[-1500:]}
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", cwd=cwd, env=env, start_new_session=True,
+        )
+    except OSError as exc:
+        return classify({"ok": False, "error": str(exc), "seconds": 0.0}, str(exc))
+
+    def stop() -> None:
+        # The program can have children of its own, such as Python under uv.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    try:
+        stdout, stderr = proc.communicate(stdin, timeout=timeout)
+        out = {"ok": proc.returncode == 0, "exit_code": proc.returncode, "stdout": stdout[-keep:] if keep else stdout, "stderr": stderr[-1500:]}
     except subprocess.TimeoutExpired:
         out = {"ok": False, "error": f"timed out after {timeout}s"}
-    except FileNotFoundError as exc:
-        out = {"ok": False, "error": str(exc)}
+    finally:
+        stop()
+        proc.wait()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except OSError:
+                pass
     out["seconds"] = round(time.time() - t0, 2)
     return classify(out, (out.get("stderr") or "") + (out.get("error") or ""))
 
 
 def run_python(code: str, doc_ref: str, local_root: str | None, timeout: int) -> dict:
-    from shutil import which
-
-    code, dropped = strip_magics(localize(code))
+    code, dropped = strip_magics(code)
+    relative = [] if is_url(doc_ref) else python_paths(code, doc_ref)
     packages = python_packages(code)
-    cwd = work_dir(doc_ref, local_root)
+    cwd, copy = work_dir(doc_ref, local_root)
     script = os.path.join(cwd, "_block.py")
-    Path(script).write_text(code, encoding="utf-8")
-    if which("uv"):
+    if shutil.which("uv"):
         argv = ["uv", "run", "--no-project", "--quiet", "--python", "3.12"]
         for pkg in packages:
             argv += ["--with", pkg]
         argv += ["python", script]
     else:
         argv = [sys.executable, script]
-    out = run_program(argv, cwd, timeout)
+    try:
+        Path(script).write_text(localize(code, copy) if copy else code, encoding="utf-8")
+        out = run_program(argv, cwd, timeout)
+    finally:
+        restore_copy()
     out["packages"] = packages
+    if relative:
+        out["relative_paths_resolved"] = relative
     if dropped:
         out["notebook_lines_dropped"] = dropped
     return out
 
 
 def run_shell(code: str, doc_ref: str, local_root: str | None, timeout: int) -> dict:
-    cwd = work_dir(doc_ref, local_root)
+    cwd, copy = work_dir(doc_ref, local_root)
     script = os.path.join(cwd, "_block.sh")
-    Path(script).write_text(code, encoding="utf-8")
-    return run_program(["bash", "-e", script], cwd, timeout)
-
-
-def query_value(sql: str, local_root: str | None, timeout: int, doc_ref: str) -> dict:
-    return run_sql(sql, doc_ref, local_root, timeout, max_rows=200)
+    try:
+        Path(script).write_text(localize(code, copy, paths_only=True) if copy else code, encoding="utf-8")
+        return run_program(["bash", "-e", script], cwd, timeout)
+    finally:
+        restore_copy()
 
 
 # -------------------------------------------------------------------- crawl
@@ -794,6 +1110,7 @@ def crawl_node(crawl: Crawl, ref: str, depth: int = 0) -> None:
     if obj is None:
         crawl.errors.append({"href": ref, "error": err})
         return
+    obj, malformed = well_formed(obj)
     path = node_rel_path(crawl.root, ref)
     node: dict = {
         "path": path,
@@ -808,6 +1125,7 @@ def crawl_node(crawl: Crawl, ref: str, depth: int = 0) -> None:
         "updated": obj.get("updated"),
         "stac_extensions": obj.get("stac_extensions") or [],
         "keywords": obj.get("keywords") or [],
+        **({"facts_errors": malformed} if malformed else {}),
         "providers": [{"name": p.get("name"), "roles": p.get("roles"), "url": p.get("url"), "email": p.get("email")} for p in obj.get("providers") or []],
     }
     links = obj.get("links") or []
@@ -846,7 +1164,24 @@ def crawl_node(crawl: Crawl, ref: str, depth: int = 0) -> None:
             crawl_node(crawl, resolve(ref, l["href"]), depth + 1)
 
 
+def read_archive(target: str, timeout: float) -> dict:
+    got = fetch_range(target, 0, 127, timeout)
+    header = pmtiles_header(got.data) if got.ok else None
+    entry = {"fetched": got.ok, "status": got.status, "error": got.error if not got.ok else (None if header else "not a PMTiles v3 header"), "header": header}
+    if header and header["tile_type"] == "mvt":
+        entry["vector"] = pmtiles_layers(target, got.data, timeout)
+    return entry
+
+
 def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
+    """Add the facts of one collection. An error costs the facts of this collection only."""
+    try:
+        read_collection(crawl, node, obj, ref)
+    except Exception as exc:
+        node.setdefault("facts_errors", []).append(f"the collector stopped with {type(exc).__name__}: {exc}"[:300])
+
+
+def read_collection(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
     assets = obj.get("assets") or {}
     node["assets"] = [
         {"key": k, "roles": a.get("roles") or [], "type": a.get("type"), "href": a.get("href"), "title": a.get("title"), "file:size": a.get("file:size")}
@@ -892,8 +1227,11 @@ def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
         if style_obj is None:
             entry["error"] = err
         else:
-            entry.update(style_facts(style_obj))
-            parsed_styles.append((k, target, style_obj))
+            try:
+                entry.update(style_facts(style_obj))
+                parsed_styles.append((k, target, style_obj))
+            except (TypeError, AttributeError, ValueError, KeyError, IndexError) as exc:
+                entry["error"] = f"malformed style: {type(exc).__name__}: {exc}"
         styles.append(entry)
     node["styles"] = styles
 
@@ -901,12 +1239,7 @@ def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
 
     def archive(target: str) -> dict:
         if target not in seen_tiles:
-            got = fetch_range(target, 0, 127, crawl.timeout)
-            header = pmtiles_header(got.data) if got.ok else None
-            entry = {"fetched": got.ok, "error": got.error if not got.ok else (None if header else "not a PMTiles v3 header"), "header": header}
-            if header and header["tile_type"] == "mvt":
-                entry["vector"] = pmtiles_layers(target, got.data, crawl.timeout)
-            seen_tiles[target] = entry
+            seen_tiles[target] = read_archive(target, crawl.timeout)
         return seen_tiles[target]
 
     # Check tile availability at full extent.
@@ -950,7 +1283,7 @@ def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
 
 
 def parquet_rows(crawl: Crawl, source: str, ref: str) -> dict:
-    res = query_value(f"SELECT sum(num_rows) AS n FROM parquet_file_metadata({sql_str(source)})", crawl.local_root, crawl.timeout, ref)
+    res = query(f"SELECT sum(num_rows) AS n FROM parquet_file_metadata({sql_str(source)})", crawl.timeout)
     count = res["rows"][0][0] if res.get("ok") and res.get("rows") else None
     out: dict = {"parquet_row_count": int(count) if count not in (None, "None") else None}
     if not res.get("ok"):
@@ -965,7 +1298,7 @@ def geometry_facts(crawl: Crawl, source: str, ref: str) -> dict:
              c AS (SELECT j->>'primary_column' AS name, json_extract(j->'columns', j->>'primary_column') AS col FROM g)
         SELECT name, col->>'$.geometry_types', coalesce(json_type(col, '$.crs'), 'ABSENT'), (col->>'$.crs.id.authority') || ':' || (col->>'$.crs.id.code') FROM c
     """
-    res = query_value(q, crawl.local_root, crawl.timeout, ref)
+    res = query(q, crawl.timeout)
     if not res.get("ok"):
         return {"error": res.get("error")}
     if not res.get("rows") or res["rows"][0][0] == "None":
@@ -1010,13 +1343,17 @@ def style_checks(style: dict, style_ref: str, archive, columns: set[str], geomet
         target = resolve(style_ref, url.removeprefix("pmtiles://"))
         tiles = archive(target)
         if not tiles["header"]:
-            out.append({"check": "tiles-unreadable", "layers": ids, "detail": f"{target}: {tiles['error']}"})
+            # Only a missing file, or a file of another kind, is a fault of the catalog.
+            kind = {"check": "tiles-unreadable"} if tiles["fetched"] or tiles["status"] in (404, 410, 416) else {"not_checked": "the server did not give the tiles"}
+            out.append({**kind, "layers": ids, "detail": f"{target}: {tiles['error']}"})
             continue
         top = tiles["header"]["max_zoom"]
         if isinstance(source.get("maxzoom"), (int, float)) and source["maxzoom"] > top:
             out.append({"check": "maxzoom-above-archive", "layers": ids, "detail": f"source {name} declares maxzoom {source['maxzoom']}, the archive stops at {top}"})
         fields = (tiles.get("vector") or {}).get("layers")
         if fields is None:
+            if "vector" in tiles:
+                out.append({"not_checked": "the layer list of the tiles cannot be read", "layers": ids, "detail": f"{target}: {tiles['vector']['error']}"})
             continue
         for layer in used:
             wanted = layer.get("source-layer")
@@ -1047,7 +1384,7 @@ def plausibility(crawl: Crawl, obj: dict, mirror: str | None, ref: str) -> dict:
         dates = [f"TRY_CAST({c} AS TIMESTAMP)" for c in ("start_datetime", "datetime") if c in names]
         if dates and "id" in names:
             q = f"SELECT id FROM read_parquet({sql_str(mirror)}) WHERE coalesce({', '.join(dates)}) < TIMESTAMP '1800-01-01' ORDER BY id LIMIT 20"
-            res = query_value(q, crawl.local_root, crawl.timeout, ref)
+            res = query(q, crawl.timeout)
             out["items_before_1800"] = [row[0] for row in res["rows"]] if res.get("ok") else {"error": res.get("error")}
     gsd = (obj.get("summaries") or {}).get("gsd")
     values = [gsd.get("minimum"), gsd.get("maximum")] if isinstance(gsd, dict) else gsd if isinstance(gsd, list) else []
@@ -1060,7 +1397,7 @@ SAMPLE_ABOVE = 5_000_000
 
 
 def robust_extent(crawl: Crawl, obj: dict, source: str, columns: dict, geo: dict, ref: str) -> dict:
-    """Compare the declared bbox with the box that holds most feature centers."""
+    """Compare the declared bbox with the box that holds most feature centers, in degrees."""
     if not geo.get("crs"):
         return {"not_checked": "the data does not name its CRS"}
     bbox_type = columns.get("bbox", "")
@@ -1076,26 +1413,35 @@ def robust_extent(crawl: Crawl, obj: dict, source: str, columns: dict, geo: dict
              q AS (SELECT quantile_cont(x, [0.01, 0.99]) AS qx, quantile_cont(y, [0.01, 0.99]) AS qy FROM c),
              b AS (SELECT qx[1] AS x1, qy[1] AS y1, qx[2] AS x2, qy[2] AS y2 FROM q)
         SELECT count(*), any_value(x1), any_value(y1), any_value(x2), any_value(y2),
-               count(*) FILTER (x < 2 * x1 - x2 OR x > 2 * x2 - x1 OR y < 2 * y1 - y2 OR y > 2 * y2 - y1)
-        FROM c, b
+               count(*) FILTER (far),
+               array_to_string(list(printf('%.6f %.6f', x, y) ORDER BY x, y) FILTER (far)[:4], ';')
+        FROM (SELECT *, (x < 2 * x1 - x2 OR x > 2 * x2 - x1 OR y < 2 * y1 - y2 OR y > 2 * y2 - y1) AS far FROM c, b)
     """
-    res = run_sql(q, ref, crawl.local_root, crawl.timeout, spatial=True)
+    res = query(q, crawl.timeout, spatial=True)
     if not res.get("ok"):
         return {"error": res.get("error")}
-    count, *corners, far = res["rows"][0]
+    count, *corners, far, examples = res["rows"][0]
     out: dict = {"source": source, "features": int(count), "sampled": bool(sample)}
     if int(count) < 20:
         return {**out, "not_checked": "fewer than 20 features"}
     box = [float(c) for c in corners]
+    points = [[float(v) for v in pair.split()] for pair in examples.split(";")] if int(far) else []
     if geo["crs"] not in ("OGC:CRS84", "EPSG:4326"):
-        points = " UNION ALL ".join(
-            f"SELECT ST_Transform(ST_Point({cx}, {cy}), {sql_str(geo['crs'])}, 'OGC:CRS84', always_xy := true) AS p" for cx in box[::2] for cy in box[1::2]
+        # A side of the box can be a curve in degrees, and a pole can be inside the box.
+        steps = f"SELECT {box[0]} + ({box[2]} - {box[0]}) * i / 20 AS x, {box[1]} + ({box[3]} - {box[1]}) * j / 20 AS y FROM range(21) a(i), range(21) b(j)"
+        transform = lambda x, y: f"ST_Transform(ST_Point({x}, {y}), {sql_str(geo['crs'])}, 'OGC:CRS84', always_xy := true)"
+        res = query(
+            f"SELECT min(ST_X(p)), min(ST_Y(p)), max(ST_X(p)), max(ST_Y(p)) FROM (SELECT {transform('x', 'y')} AS p FROM ({steps})) WHERE isfinite(ST_X(p)) AND isfinite(ST_Y(p))",
+            crawl.timeout, spatial=True,
         )
-        res = run_sql(f"SELECT min(ST_X(p)), min(ST_Y(p)), max(ST_X(p)), max(ST_Y(p)) FROM ({points})", ref, crawl.local_root, crawl.timeout, spatial=True)
-        if not res.get("ok"):
-            return {**out, "error": res.get("error")}
+        if not res.get("ok") or "None" in res["rows"][0]:
+            return {**out, "error": res.get("error") or "the box has no place in degrees"}
         box = [float(c) for c in res["rows"][0]]
+        if points:
+            res = query(" UNION ALL ".join(f"SELECT ST_X(p), ST_Y(p) FROM (SELECT {transform(*p)} AS p)" for p in points), crawl.timeout, spatial=True)
+            points = [[float(v) for v in row] for row in res["rows"]] if res.get("ok") else []
     out["box"] = [round(c, 6) for c in box]
+    out["far_examples"] = [[round(v, 6) for v in p] for p in points]
     out["features_far_outside"] = int(far)
     stated = (((obj.get("extent") or {}).get("spatial") or {}).get("bbox") or [[]])[0]
     half = len(stated) // 2
@@ -1154,7 +1500,7 @@ def data_sources(obj: dict, ref: str) -> list[str]:
 def source_columns(crawl: Crawl, source: str, ref: str) -> dict:
     """Return {"columns": {name: type}} or {"error": ...} for one Parquet source."""
     q = f"SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_parquet({sql_str(source)}))"
-    res = run_sql(q, ref, crawl.local_root, crawl.timeout, max_rows=20000)
+    res = query(q, crawl.timeout, max_rows=20000)
     return {"columns": dict(res["rows"])} if res.get("ok") else {"error": res.get("error")}
 
 
@@ -1162,10 +1508,12 @@ def legend_checks(crawl: Crawl, styles: list[dict], sources: dict[str, dict], re
     """Compare the values that styles color with the values in the data."""
     out: list[dict] = []
     for style in styles:
-        wanted = [("match", col, labels) for col, labels in (style.get("match_labels") or {}).items()]
-        wanted += [("step", s["column"], s["breaks"]) for s in style.get("steps") or []]
-        for op, col, stops in wanted:
+        for legend in style.get("legends") or []:
+            op, col, stops = legend["op"], legend["column"], legend.get("stops")
             entry: dict = {"style": style["key"], "op": op, "column": col}
+            if stops is None:
+                out.append({**entry, "not_checked": legend["not_checked"]})
+                continue
             entry["labels" if op == "match" else "breaks"] = stops[:100]
             source = next((s for s, got in sources.items() if col in got.get("columns", {})), None)
             if source is None:
@@ -1174,7 +1522,7 @@ def legend_checks(crawl: Crawl, styles: list[dict], sources: dict[str, dict], re
             else:
                 entry["data"] = source
                 check = match_check if op == "match" else step_check
-                entry.update(check(crawl, col, stops, source, ref))
+                entry.update(check(crawl, col, stops, source, ref, legend["default"]))
             out.append(entry)
     return out
 
@@ -1183,21 +1531,28 @@ def sql_name(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def match_check(crawl: Crawl, col: str, labels: list, source: str, ref: str) -> dict:
+def legend_value(col: str, default) -> str:
+    """Write a column as the text that a style compares. Styles write 1.0 as "1"."""
+    name = sql_name(col)
+    text = f"CASE WHEN typeof({name}) IN ('DOUBLE', 'FLOAT') OR typeof({name}) LIKE 'DECIMAL%' THEN regexp_replace(CAST({name} AS VARCHAR), '\\.0+$', '') ELSE CAST({name} AS VARCHAR) END"
+    return f"({text})" if default is None else f"coalesce({text}, {sql_str(str(default))})"
+
+
+def match_check(crawl: Crawl, col: str, labels: list, source: str, ref: str, default=None) -> dict:
     """Find labels with no rows, and rows with no label."""
     texts = [lab for lab in labels if isinstance(lab, str)]
     numbers = [lab for lab in labels if isinstance(lab, (int, float)) and not isinstance(lab, bool)]
     tests = []
     if texts:
-        tests.append(f"CAST({sql_name(col)} AS VARCHAR) IN ({', '.join(map(sql_str, texts))})")
+        tests.append(f"value IN ({', '.join(map(sql_str, texts))})")
     if numbers:
-        tests.append(f"TRY_CAST({sql_name(col)} AS DOUBLE) IN ({', '.join(map(str, numbers))})")
+        tests.append(f"TRY_CAST(value AS DOUBLE) IN ({', '.join(map(str, numbers))})")
     q = (
-        f"SELECT CAST({sql_name(col)} AS VARCHAR), coalesce({' OR '.join(tests) or 'false'}, false) AS labelled, count(*) AS n, "
+        f"SELECT value, coalesce({' OR '.join(tests) or 'false'}, false) AS labelled, count(*) AS n, "
         f"sum(CASE WHEN labelled THEN 0 ELSE count(*) END) OVER (), sum(count(*)) OVER () "
-        f"FROM read_parquet({sql_str(source)}) WHERE {sql_name(col)} IS NOT NULL GROUP BY 1, 2 ORDER BY labelled DESC, n DESC LIMIT 200"
+        f"FROM (SELECT {legend_value(col, default)} AS value FROM read_parquet({sql_str(source)})) WHERE value IS NOT NULL GROUP BY 1, 2 ORDER BY labelled DESC, n DESC LIMIT 200"
     )
-    res = query_value(q, crawl.local_root, crawl.timeout, ref)
+    res = query(q, crawl.timeout)
     if not res.get("ok"):
         return {"error": res.get("error")}
     rows = res.get("rows", [])
@@ -1219,16 +1574,16 @@ def number(text: str) -> float | None:
         return None
 
 
-def step_check(crawl: Crawl, col: str, breaks: list, source: str, ref: str) -> dict:
+def step_check(crawl: Crawl, col: str, breaks: list, source: str, ref: str, default=None) -> dict:
     """Count the rows in each class of a step expression."""
-    value = f"TRY_CAST({sql_name(col)} AS DOUBLE)"
+    value = f"TRY_CAST({legend_value(col, default)} AS DOUBLE)"
     bounds = [None, *breaks, None]
     tests = [
         " AND ".join([f"{value} >= {low}"] * (low is not None) + [f"{value} < {high}"] * (high is not None))
         for low, high in zip(bounds, bounds[1:])
     ]
     counts = ", ".join(f"count(*) FILTER ({t})" for t in tests)
-    res = query_value(f"SELECT {counts} FROM read_parquet({sql_str(source)})", crawl.local_root, crawl.timeout, ref)
+    res = query(f"SELECT {counts} FROM read_parquet({sql_str(source)})", crawl.timeout)
     if not res.get("ok"):
         return {"error": res.get("error")}
     classes = [{"from": low, "below": high, "rows": int(n)} for low, high, n in zip(bounds, bounds[1:], res["rows"][0])]
@@ -1318,13 +1673,61 @@ def repo_facts(repo: Path, root_vcs: str | None) -> dict:
 # --------------------------------------------------------------- the rest
 
 
+class OutOfTime(Exception):
+    pass
+
+
+def equal_characters(a: str, b: str, deadline: float, shortest: int = 40) -> int:
+    """Count the characters that difflib would match between two texts.
+
+    difflib alone needs minutes for two long tables. So find long runs of equal
+    words first, and give only the short text between them to difflib.
+    """
+    from rapidfuzz.distance import LCSseq
+
+    if time.time() > deadline:
+        raise OutOfTime
+    if len(a) * len(b) <= 1_000_000:
+        return sum(block.size for block in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    words_a, words_b = a.split(" "), b.split(" ")
+    numbers: dict[str, int] = {}
+    ids_a, ids_b = ([numbers.setdefault(w, len(numbers)) for w in words] for words in (words_a, words_b))
+    runs = []
+    for op in LCSseq.opcodes(ids_a, ids_b):
+        size = sum(len(w) + 1 for w in words_a[op.src_start : op.src_end]) - 1
+        if op.tag == "equal" and size >= shortest:
+            runs.append((op.src_start, op.src_end, op.dest_start, op.dest_end, size))
+    if not runs:
+        return equal_characters(a, b, deadline, shortest // 2) if shortest > 8 else 0
+    total = at_a = at_b = 0
+    for start_a, end_a, start_b, end_b, size in [*runs, (len(words_a), len(words_a), len(words_b), len(words_b), 0)]:
+        gap_a, gap_b = " ".join(words_a[at_a:start_a]), " ".join(words_b[at_b:start_b])
+        # Count the spaces next to the runs too.
+        inside, before_run = at_a > 0 and at_b > 0, size > 0
+        if gap_a and gap_b:
+            total += equal_characters(gap_a, gap_b, deadline, shortest) + inside + before_run
+        else:
+            total += inside and before_run
+        total += size
+        at_a, at_b = end_a, end_b
+    return total
+
+
+# Above these sizes one step takes too much time or memory.
+MAX_WORD_PAIRS = 2_000_000_000
+MAX_CHARACTER_PAIRS = 60_000_000_000
+
+
 def similarity(nodes: list[dict], kind: str, budget: float = 60) -> tuple[list[dict], dict]:
     """Find collections with similar docs, and say how much was compared.
 
-    Compare words, in a fixed random order, and stop after `budget` seconds. A
-    large catalog then gives a spread sample instead of its first collections.
+    The ratio is the share of equal characters. Compare in a fixed random order,
+    and stop after `budget` seconds. A large catalog then gives a spread sample
+    instead of its first collections.
     """
-    words: dict[str, list[str]] = {}
+    from rapidfuzz.distance import Indel
+
+    texts: dict[str, str] = {}
     for n in nodes:
         doc = n.get(kind)
         if n.get("type") != "Collection" or not doc or not doc.get("saved"):
@@ -1332,25 +1735,32 @@ def similarity(nodes: list[dict], kind: str, budget: float = 60) -> tuple[list[d
         text = (OUT_DIR / doc["saved"]).read_text(encoding="utf-8", errors="replace")
         for token in filter(None, [n.get("title"), n.get("id"), (n.get("id") or "").split("/")[-1]]):
             text = text.replace(token, "<NAME>")
-        words[n["path"]] = text.split()
-    counts = {path: Counter(w) for path, w in words.items()}
-    order = list(itertools.combinations(words, 2))
+        texts[n["path"]] = " ".join(text.split())
+    order = list(itertools.combinations(texts, 2))
     random.Random(0).shuffle(order)
     found: list[dict] = []
-    compared = 0
-    started = time.time()
+    compared = too_large = 0
+    deadline = time.time() + budget
     for a, b in order:
-        if time.time() - started > budget:
+        if time.time() > deadline:
+            break
+        one, two = texts[a], texts[b]
+        if len(one) * len(two) > MAX_CHARACTER_PAIRS or (one.count(" ") + 1) * (two.count(" ") + 1) > MAX_WORD_PAIRS:
+            too_large += 1
+            continue
+        # The longest common subsequence gives an upper bound for the ratio.
+        if one != two and Indel.normalized_similarity(one, two, score_cutoff=0.6) < 0.6:
+            compared += 1
+            continue
+        try:
+            ratio = 1.0 if one == two else 2 * equal_characters(one, two, deadline) / (len(one) + len(two))
+        except OutOfTime:
             break
         compared += 1
-        # The shared words give an upper bound for the ratio.
-        if 2 * (counts[a] & counts[b]).total() < 0.6 * (len(words[a]) + len(words[b])):
-            continue
-        ratio = difflib.SequenceMatcher(None, words[a], words[b], autojunk=False).ratio()
         if ratio >= 0.6:
-            found.append({"a": a, "b": b, "ratio": round(ratio, 3)})
+            found.append({"a": a, "b": b, "ratio": round(min(ratio, 1.0), 3)})
     found.sort(key=lambda p: (-p["ratio"], p["a"], p["b"]))
-    return found[:40], {"documents": len(words), "pairs": len(order), "pairs_compared": compared, "pairs_similar": len(found)}
+    return found[:40], {"documents": len(texts), "pairs": len(order), "pairs_compared": compared, "pairs_similar": len(found), **({"pairs_too_large": too_large} if too_large else {})}
 
 
 def registry_urls(data: bytes) -> set[str]:
@@ -1372,6 +1782,11 @@ def run_rashid(rashid_cmd: list[str], catalog: str, data: bool, timeout: int) ->
     try:
         version = subprocess.run([*rashid_cmd, "--version"], capture_output=True, text=True, timeout=300)
         out["version"] = version.stdout.strip() or version.stderr.strip()[-200:]
+        found = re.search(r"\d+\.\d+\.\d+", out["version"])
+        pinned = RASHID.split("==")[1]
+        out["version_differs"] = found.group(0) != pinned if found else None
+        if out["version_differs"]:
+            print(f"WARNING: this run uses rashid {found.group(0)}. The skill describes {pinned}, so the rules can differ.", file=sys.stderr)
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as exc:
         out["error"] = f"rashid not found: {exc}"
@@ -1397,12 +1812,8 @@ def run_rashid(rashid_cmd: list[str], catalog: str, data: bool, timeout: int) ->
 
 
 def default_rashid() -> list[str]:
-    from shutil import which
-
-    if which("rashid"):
-        return ["rashid"]
-    if which("uvx"):
-        return ["uvx", "--quiet", "rashid"]
+    if not shutil.which("rashid") and shutil.which("uvx"):
+        return ["uvx", "--quiet", RASHID]
     return ["rashid"]
 
 
@@ -1444,6 +1855,7 @@ def run_doc_code(crawl: Crawl, max_blocks: int, timeout: int, shell: bool) -> li
                     continue
                 base = {"node": n["path"] or ".", "doc": kind, "line": b.line, "lang": lang,
                         "code": b.code[:2000], "followed_by": b.after[:200]}
+                note_place(f"{base['node']}/{kind}:{b.line}")
                 if len(results) >= max_blocks:
                     results.append({**base, "ok": None, "error": f"not run, over the {max_blocks}-block limit"})
                     continue
@@ -1480,6 +1892,7 @@ def run_claim_checks(crawl: Crawl, max_blocks: int, timeout: int) -> list[dict]:
                 if len(results) >= max_blocks:
                     results.append({"node": n["path"] or ".", "doc": kind, "line": c["line"], "ok": None, "error": "not run, over the limit"})
                     continue
+                note_place(f"{n['path'] or '.'}/{kind}:{c['line']}")
                 res = run_sql(c["sql"], doc["href"], crawl.local_root, timeout, spatial=bool(SPATIAL_RE.search(c["sql"])))
                 res["claim_holds"] = (not res.get("rows")) if res.get("ok") else None
                 results.append({"node": n["path"] or ".", "doc": kind, "line": c["line"], "sql": c["sql"][:2000], **res})
@@ -1496,13 +1909,13 @@ OUT_DIR = Path(".")
 
 
 def main(argv: list[str] | None = None) -> int:
-    global OUT_DIR, BASE_URL, LOCAL_ROOT
+    global OUT_DIR, BASE_URL, LOCAL_ROOT, CATALOG_COPY
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("catalog", help="root catalog.json URL or local catalog directory")
     ap.add_argument("--out", required=True, type=Path, help="directory for facts.json and source files")
     ap.add_argument("--repo", type=Path, help="catalog source checkout")
     ap.add_argument("--base-url", help="address a local catalog will have; URLs under it are read from the local files")
-    ap.add_argument("--rashid", default=None, help="command that runs rashid (default: rashid on PATH, else uvx rashid)")
+    ap.add_argument("--rashid", default=None, help="command that runs rashid (default: rashid on PATH, else the version that the skill describes, with uvx)")
     ap.add_argument("--no-rashid", action="store_true", help="skip rashid")
     ap.add_argument("--rashid-data", action="store_true", help="let rashid read every asset (slow on large catalogs)")
     ap.add_argument("--no-code", action="store_true", help="skip documentation code")
@@ -1530,6 +1943,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.base_url and not local_root:
         ap.error("--base-url needs a local catalog directory")
     LOCAL_ROOT = local_root or ""
+    CATALOG_COPY = None
     BASE_URL = args.base_url.removesuffix("catalog.json").rstrip("/") + "/" if args.base_url else ""
 
     crawl = Crawl(catalog, OUT_DIR, local_root, args.timeout, args.max_nodes)
@@ -1602,6 +2016,7 @@ def main(argv: list[str] | None = None) -> int:
 
     facts["queries"] = [] if args.no_code else run_doc_code(crawl, args.max_blocks, args.timeout, args.run_shell)
     facts["claim_checks"] = [] if args.no_code else run_claim_checks(crawl, args.max_blocks, args.timeout)
+    facts["catalog_files_changed"] = CATALOG_COPY.changed if CATALOG_COPY else []
     ran = {(q["node"], q["doc"], q["line"]) for q in facts["queries"]}
     facts["code_blocks_not_run"] = [
         {"node": n["path"] or ".", "doc": kind, "lang": b.lang or "(none)", "line": b.line}
@@ -1652,14 +2067,13 @@ def main(argv: list[str] | None = None) -> int:
         "code_blocks_environment_errors": sum(1 for q in facts["queries"] if q.get("environment_error")),
         "claim_checks_failed": sum(1 for q in facts["claim_checks"] if q.get("claim_holds") is False),
         "claim_checks_errored": sum(1 for q in facts["claim_checks"] if q.get("claim_holds") is None),
+        "nodes_with_facts_errors": [n["path"] or "." for n in crawl.nodes if n.get("facts_errors")],
         "links_broken": len(facts["links"].get("broken", [])),
         "links_unverified": len(facts["links"].get("unreachable", [])) + len(facts["links"].get("refused", [])),
         "thumbnails_likely_blank": [n["path"] for n in crawl.nodes if (n.get("thumbnail") or {}).get("likely_blank")],
         "seconds": round(time.time() - started, 1),
     }
     (OUT_DIR / "facts.json").write_text(json.dumps(facts, indent=2, ensure_ascii=False))
-    import shutil
-
     shutil.rmtree(OUT_DIR / "work", ignore_errors=True)  # Leaves symlink targets intact.
     print(f"wrote {OUT_DIR / 'facts.json'}")
     print(json.dumps(facts["summary"], indent=2))
