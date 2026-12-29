@@ -119,7 +119,9 @@ def fill_text(text: str, table: list[tuple[re.Pattern[str], str]]) -> tuple[str,
 
             def replace(match: re.Match[str], value: str = value) -> str:
                 old = match.group(1)
-                if old == value or old in kept or any(part in kept for part in old.split(",<")):
+                # Tool patterns omit the optional v prefix from their capture.
+                protected = {version.removeprefix("v") for version in kept}
+                if old == value or any(part.removeprefix("v") in protected for part in old.split(",<")):
                     return match.group(0)
                 changes.append((index + 1, old, value))
                 start = match.start(1) - match.start(0)
