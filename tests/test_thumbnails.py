@@ -309,6 +309,24 @@ def test_a_paletted_raster_uses_its_palette(tmp_path):
     assert {c for _, c in im.getcolors() if c[3]} == {(255, 0, 0, 255), (0, 0, 255, 255)}
 
 
+def test_raster_opens_only_the_coarsest_overview_for_the_warp(tmp_path, monkeypatch):
+    p = tif(tmp_path / "a.tif", halves(1, 2), palette={1: (255, 0, 0, 255), 2: (0, 0, 255, 255)})
+    with rasterio.open(p, "r+") as ds:
+        ds.build_overviews([2, 4], rasterio.enums.Resampling.nearest)
+    original_open = rasterio.open
+    levels = []
+
+    def record_open(*args, **kwargs):
+        levels.append(kwargs.get("overview_level"))
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(rasterio, "open", record_open)
+    im = render_local.raster(str(p), {"assets": {"data": {}}}, "data", F, 300, 200)
+    assert levels == [None, 1]
+    assert pixel(im, 0.5, 1, F) == (255, 0, 0, 255)
+    assert pixel(im, 2.5, 1, F) == (0, 0, 255, 255)
+
+
 def test_class_colours_win_and_a_nodata_class_is_clear(tmp_path):
     asset = {"bands": [{"classification:classes": [
         {"value": 1, "name": "forest", "color_hint": "00ff00"},

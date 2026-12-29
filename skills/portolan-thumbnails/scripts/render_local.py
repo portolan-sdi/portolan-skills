@@ -11,6 +11,7 @@ of the MapLibre expressions and stops with an error on any other, because a
 guessed colour looks like a correct one. It draws no labels.
 """
 import json, math
+from contextlib import ExitStack
 
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw
@@ -130,16 +131,20 @@ def raster(path, coll, key, frame, W, H):
     from rasterio.transform import from_bounds
     from rasterio.vrt import WarpedVRT
 
-    with rasterio.open(path) as src:
+    with ExitStack() as stack:
+        src = stack.enter_context(rasterio.open(path))
         try:
             palette = src.colormap(1) if src.colorinterp[0] == ColorInterp.palette else None
         except ValueError:
             palette = None
         kind, how, bidx, nodata = raster_plan(coll, key, palette, src.count)
+        overviews = src.overviews(1)
+        if overviews:
+            # Open the coarsest overview itself, so the warp cannot read full-resolution blocks.
+            src = stack.enter_context(rasterio.open(path, overview_level=len(overviews) - 1))
         # Mixing two class codes gives a third class that is not there.
         method = Resampling.nearest if kind in ("classes", "intervals") else Resampling.bilinear
         box = [float(v) for v in (mx(frame[0]), my(frame[1]), mx(frame[2]), my(frame[3]))]
-        # The warper reads the overview that fits this output size.
         opts = {} if src.nodata is not None or ColorInterp.alpha in src.colorinterp else {"add_alpha": True}
         with WarpedVRT(src, crs="EPSG:3857", transform=from_bounds(*box, W, H),
                        width=W, height=H, resampling=method, **opts) as vrt:
