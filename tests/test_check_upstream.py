@@ -473,3 +473,19 @@ def test_record_says_which_download_it_could_not_verify(manifest, site, tool, tm
     out = capsys.readouterr().out
     assert "/r1/a.zip" in out and "could not be verified" in out
     assert "/r1/b.zip" not in out
+
+
+def test_range_response_without_total_cannot_match_size(tool, monkeypatch):
+    def fetch(url, method="GET", first_byte=False):
+        if method == "HEAD":
+            return tool.Answer(405, {}, b"", url)
+        return tool.Answer(206, {"Content-Length": "1"}, b"", url)
+    monkeypatch.setattr(tool, "fetch", fetch)
+    with pytest.raises(tool.CheckError, match="Content-Range"):
+        tool.probe("https://example.test/data.zip")
+
+
+def test_incomplete_listing_never_reports_a_match(manifest, site, tool, capsys):
+    listing(site, manifest, "abc")
+    assert tool.main(["check", str(manifest)]) == tool.FAILED
+    assert "listing omits 1 known file" in capsys.readouterr().out

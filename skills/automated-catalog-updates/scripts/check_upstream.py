@@ -99,7 +99,12 @@ def probe(url: str) -> dict | None:
     size = headers.get("Content-Length")
     if status not in (200, 404, 410):  # some hosts refuse HEAD
         status, headers, _, _ = fetch(url, first_byte=True)
-        size = headers.get("Content-Range", "").rpartition("/")[2] or headers.get("Content-Length")
+        size = headers.get("Content-Length")
+        if status == 206:
+            match = re.fullmatch(r"bytes 0-0/([1-9]\d*|\*)", headers.get("Content-Range", ""))
+            if not match:
+                raise CheckError("the range response has no valid Content-Range")
+            size = match.group(1)
     if status in (404, 410):
         return None
     if status not in (200, 206):
@@ -263,6 +268,7 @@ def check(path: Path) -> int:
     manifest = load(path)
     files = manifest["files"]
     changed, failed, new, gone, size_only = [], [], [], 0, 0
+    available = set()
 
     for entry in files:
         try:
@@ -272,6 +278,8 @@ def check(path: Path) -> int:
             failed.append(f"{entry['url']}: {error}")
             continue
         gone += found is None
+        if found is not None:
+            available.add(unquote(entry["url"]))
         size_only += not entry.get("etag") and not entry.get("last_modified")
         if text:
             used_by = ", ".join(map(str, entry.get("collections", [])))
@@ -285,11 +293,14 @@ def check(path: Path) -> int:
         else:
             known = {unquote(entry["url"]) for entry in files}
             new = sorted(url for url in links if unquote(url) not in known)
+            listed_urls = {unquote(url) for url in links}
             if len(links) * 2 < len(files):
                 failed.append(
                     f"{listing['url']}: the page lists {len(links)} file(s) and the manifest has "
                     f"{len(files)}. The page or the pattern is probably broken"
                 )
+            elif missing := available - listed_urls:
+                failed.append(f"{listing['url']}: the listing omits {len(missing)} known file(s) that are still available")
 
     if gone * 2 > len(files) and not new:
         print(f"## The source could not be checked\n\n{gone} of {len(files)} files are missing. ")

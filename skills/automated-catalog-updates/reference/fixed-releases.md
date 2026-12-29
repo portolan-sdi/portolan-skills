@@ -50,7 +50,7 @@ uv run tools/check_upstream.py check upstream.json
 |---|---|
 | 0 | Every file matches |
 | 3 | A file changed, appeared, or went away. The report names each one |
-| 4 | The check failed, or there was nothing to compare, for example because the server stopped sending an ETag. Also when more than half of the files are gone and the listing names no new file, or when the listing has fewer than half of the files |
+| 4 | The check failed, or there was nothing to compare, for example because the server stopped sending an ETag. Also when more than half of the files are gone and the listing names no new file, or when the listing omits files that are still available |
 
 Keep code 4 apart from code 3. A source that is down for a day has not changed, and a broken page must not look like a release with fewer files. One case is hard to tell apart: a server that answers every address with the same maintenance page and status 200 gives code 3. When all files changed at once, open one before you believe the report.
 
