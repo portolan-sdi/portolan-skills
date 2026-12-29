@@ -56,6 +56,11 @@ jobs:
             "rashid==$RASHID" "duckdb==$DUCKDB" -r tests/requirements.txt
           echo "rashid=$RASHID; the checker installs the pinned CLI separately"
 
+      # Some tests need this extension. This step shows a failed download as one
+      # error, and not as many failed tests.
+      - name: Install DuckDB's spatial extension
+        run: .venv/bin/python -c "import duckdb; duckdb.sql('INSTALL spatial')"
+
       - name: Test the checker
         run: .venv/bin/python -m pytest tests -q
 
