@@ -261,3 +261,33 @@ def test_the_documented_examples_pass_the_check():
     assert records
     for record in records:
         assert cr.check(record, ["./data.parquet"]) == []
+
+
+def test_partition_glob_counts_as_hosted(tmp_path, capsys):
+    catalog = edit(build(tmp_path, LINKED, href=UPSTREAM), **{"partition:glob": "s3://bucket/city/parcels/*.parquet"})
+    code, out = problems(capsys, catalog, *BASE, "--public-base", "s3://bucket/city")
+    assert code == 1 and "hosts s3://bucket" in out
+
+
+def test_index_role_cannot_hide_a_data_asset(tmp_path, capsys):
+    catalog = edit(build(tmp_path, LINKED), assets={"index": {"href": "./parcels.parquet", "roles": ["collection-mirror"]}})
+    assert problems(capsys, catalog, *BASE)[0] == 1
+
+
+def test_alternate_data_type_counts_even_on_metadata_asset(tmp_path, capsys):
+    asset = {"href": "./description.md", "roles": ["metadata"], "alternate": {"data": {"href": "./copy.parquet"}}}
+    catalog = edit(build(tmp_path, LINKED, href=UPSTREAM), assets={"extra": asset})
+    assert problems(capsys, catalog, *BASE)[0] == 1
+
+
+@pytest.mark.parametrize("value", ["[]", "{}", "false", "42"])
+def test_non_text_decider_does_not_pass(tmp_path, capsys, value):
+    code, out = problems(capsys, build(tmp_path, RIGHTS.replace("A. Maintainer", value)))
+    assert code == 1 and "decided_by" in out
+
+
+def test_invalid_collection_json_does_not_pass(tmp_path, capsys):
+    catalog = build(tmp_path, LINKED, href=UPSTREAM)
+    (catalog / "parcels/collection.json").write_text("{")
+    code, out = problems(capsys, catalog, *BASE)
+    assert code == 1 and "cannot read" in out

@@ -20,7 +20,7 @@ may only link to the data fails, because the script cannot tell your bucket
 from the publisher's.
 
 A data file counts whatever its role says, and so do tiles behind a
-`rel: pmtiles` link. Styles, thumbnails, documents, and the
+`rel: pmtiles` link and files named by `partition:glob`. Styles, thumbnails, documents, and the
 `collection-mirror` index of items do not count.
 
 exit: 0 every collection is settled, 1 problems found, 2 no collection found
@@ -54,7 +54,9 @@ PLACEHOLDER = re.compile(r"(todo|tbd|fixme|xxx)(\W.*)?|unknown|none|n/a|\W+", re
 
 
 def filled(value: object) -> bool:
-    text = "" if value is None else str(value).strip()
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
     return bool(text) and not PLACEHOLDER.fullmatch(text)
 
 
@@ -73,19 +75,23 @@ def is_data(entry: dict) -> bool:
 
 def data_hrefs(doc: dict) -> list[str]:
     """Addresses of the data files that one collection or item names."""
-    found, mirrors = [], set()
+    found = []
     for asset in (doc.get("assets") or {}).values():
         roles = set(asset.get("roles") or [])
-        hrefs = [asset.get("href") or ""]
-        hrefs += [a.get("href") or "" for a in (asset.get("alternate") or {}).values() if isinstance(a, dict)]
-        if "collection-mirror" in roles and "data" not in roles:
-            mirrors.update(hrefs)
-        elif is_data(asset) or not roles & OWN_ROLES:
-            found += hrefs
+        # A collection index is exempt only for that asset. Another asset
+        # that names the same address as data still counts.
+        if doc.get("type") == "Collection" and "collection-mirror" in roles and "data" not in roles:
+            continue
+        entries = [asset, *(a for a in (asset.get("alternate") or {}).values() if isinstance(a, dict))]
+        for entry in entries:
+            if is_data(asset) or is_data(entry) or not roles & OWN_ROLES:
+                found.append(entry.get("href") or "")
     for link in doc.get("links") or []:
         if link.get("rel") == "pmtiles" or is_data(link):
             found.append(link.get("href") or "")
-    return [h for h in dict.fromkeys(found) if h and h not in mirrors]
+    if doc.get("partition:glob"):
+        found.append(doc["partition:glob"])
+    return [h for h in dict.fromkeys(found) if h]
 
 
 def is_absolute(href: str) -> bool:
@@ -102,8 +108,8 @@ def collection_files(collection_file: Path) -> list[str]:
             continue
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
-            continue
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"cannot read {path}: {exc}") from exc
         if not isinstance(doc, dict) or doc.get("type") not in ("Collection", "Feature"):
             continue
         found += data_hrefs(doc)
@@ -122,11 +128,15 @@ def check(rights: object, files: list[str], bases: tuple[str, ...] = ()) -> list
     elif status not in STATUSES:
         problems.append(f"status must be one of {', '.join(STATUSES)}, not {status!r}")
 
-    statements = [s for s in rights.get("statements") or [] if isinstance(s, dict)]
+    recorded = rights.get("statements")
+    if not isinstance(recorded, list) or not all(isinstance(s, dict) for s in recorded):
+        problems.append("statements must be a list of mappings")
+        recorded = []
+    statements = recorded
     if not statements:
         problems.append("no statement is recorded")
     for i, s in enumerate(statements, 1):
-        missing = [k for k in ("url", "text", "said_by", "seen") if not filled(s.get(k))]
+        missing = [k for k in ("url", "text", "said_by", "seen") if not filled(s.get(k)) and not (k == "seen" and isinstance(s.get(k), datetime.date))]
         if missing:
             problems.append(f"statement {i} has no {', '.join(missing)}")
         if "seen" not in missing and not is_date(s["seen"]):
@@ -153,7 +163,7 @@ def check(rights: object, files: list[str], bases: tuple[str, ...] = ()) -> list
         problems.append(f"decision is {value}, but the collection hosts {shown}")
     if value == "conditional" and not filled(decision.get("conditions")):
         problems.append("decision is conditional, but no conditions are recorded")
-    missing = [k for k in ("basis", "decided_by", "decided_on") if not filled(decision.get(k))]
+    missing = [k for k in ("basis", "decided_by", "decided_on") if not filled(decision.get(k)) and not (k == "decided_on" and isinstance(decision.get(k), datetime.date))]
     if missing:
         problems.append(f"the decision has no {', '.join(missing)}")
     if "decided_on" not in missing and not is_date(decision["decided_on"]):
@@ -196,7 +206,11 @@ def main(argv: list[str] | None = None) -> int:
                 rights = (yaml.safe_load(meta.read_text(encoding="utf-8")) or {}).get("rights")
             except (yaml.YAMLError, AttributeError, ValueError) as exc:
                 problems = [f"cannot read {meta.name}: {exc}"]
-        problems = problems or check(rights, collection_files(path), bases)
+        if not problems:
+            try:
+                problems = check(rights, collection_files(path), bases)
+            except (TypeError, ValueError, AttributeError) as exc:
+                problems = [f"cannot check collection data: {exc}"]
         for problem in problems:
             print(f"{path.parent.relative_to(args.catalog)}: {problem}")
         failed += bool(problems)

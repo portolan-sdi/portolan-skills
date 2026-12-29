@@ -78,7 +78,7 @@ uv run "$SKILL/scripts/check_rights.py" ./catalog \
 
 It fails when a collection has no record, when the status is `unresolved`, when the decision is missing, or when a `not-allowed` or `linked-only` collection hosts data files. A blank value, a placeholder such as `TODO`, and a date that is not a date count as missing. 
 
-The script knows a data file by its extension or media type, whatever role it has. Tiles behind a `rel: pmtiles` link count too. Styles, thumbnails, documents, and the `collection-mirror` index do not. A data dictionary in CSV or Excel form counts as data, so publish it as Markdown or PDF in a collection that may only link.
+The script knows a data file by its extension or media type, whatever role it has. Tiles behind a `rel: pmtiles` link and files named by `partition:glob` count too. Styles, thumbnails, documents, and the `collection-mirror` index do not. A data dictionary in CSV or Excel form counts as data, so publish it as Markdown or PDF in a collection that may only link.
 
 Each collection needs its own record. A record in a parent directory does not count, because a wrong licence usually comes from terms that were copied to every collection. Do not publish until the check passes.
 
