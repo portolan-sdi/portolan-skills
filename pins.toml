@@ -1,25 +1,63 @@
-# Upstream versions the skills describe. scripts/check_drift.py reads this
-# file. Move a pin only together with the skill edits that track the change.
+# Upstream versions the skills describe. scripts/fill_versions.py writes them
+# into the skills, and scripts/check_drift.py checks the skills against them.
+# When you move a pin, read each line that the fill changes, because it may
+# describe behavior that changed too.
+#
+# source: where the latest version comes from.
+# hold: why the pin stays behind the latest version. The drift check then
+#       reports the lag without a finding.
 
 [portolan-cli]
-# The PyPI release. `pip install portolan-cli` gives this version.
 version = "0.10.0"
+source = "pypi:portolan-cli"
 
 [rashid]
 version = "0.5.2"
+source = "pypi:rashid"
 
 [source-coop-cli]
-# The GitHub release. The Homebrew tap and the installer script give this version.
+# The Homebrew tap and the installer script give this version.
 version = "v0.4.1"
+source = "release:source-cooperative/source-coop-cli"
+
+[gpio]
+version = "1.8.0"
+source = "pypi:geoparquet-io"
+
+[tylertoo]
+version = "0.9.2"
+source = "pypi:tylertoo"
+
+[tippecanoe]
+version = "2.79.0"
+source = "release:felt/tippecanoe"
+
+[duckdb]
+version = "2.0.0"
+source = "pypi:duckdb"
+hold = "portolan-cli 0.10.0 requires duckdb<2.0.1"
+
+[chiitiler]
+version = "2.1.1"
+source = "npm:chiitiler"
+
+[node]
+# The minimum that the pinned chiitiler accepts. It has no source, because a
+# newer Node.js release changes nothing here.
+version = "24.22.1"
 
 [portolan-spec]
 tag = "v0.3.0"
+source = "release:portolan-sdi/portolan-spec"
 
 [portolan-catalog-template]
 sha = "27e792e"
+source = "head:portolan-sdi/portolan-catalog-template"
 
 [portolan-registry]
 sha = "c3bdcbd"
+source = "head:portolan-sdi/portolan-registry"
 
 [portolan-browser]
 sha = "8b05bc9"
+source = "head:portolan-sdi/portolan-browser"

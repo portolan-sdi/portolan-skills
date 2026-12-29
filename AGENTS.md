@@ -30,16 +30,32 @@ One canonical home per fact. If a value like a color, URL, or policy line exists
 
 ## Skills track pinned upstreams
 
-Every skill states facts about portolan-cli, rashid, the specification, the catalog template, or the registry. `pins.toml` names the version of each that the skills describe. `scripts/check_drift.py` checks every `portolan`, `rashid`, and `gh` command in a bash fence, every `PORTO-*` and `PTL-*` id, every cited `specs/...md` path, and every sample body marked `<!-- drift-sample: issue -->` or `<!-- drift-sample: pr -->` against those versions. Run it before you file a change:
+Every skill states facts about other projects, such as portolan-cli, rashid, and the specification. `pins.toml` names the version of each that the skills describe. Three scripts keep the skills in line with it. Run them before you file a change:
 
 ```bash
+uv run scripts/fill_versions.py
 uv run scripts/check_drift.py
+uv run scripts/check_copies.py
 ```
 
-Pre-commit runs it with `--offline`. The `Drift` workflow runs it on every pull request and once a week. The weekly run fails when a pin lags its upstream and keeps one tracking issue open.
+- `fill_versions.py` writes the versions from `pins.toml` into the skills.
+- `check_drift.py` checks commands, rule ids, and links against those versions.
+- `check_copies.py` finds text that two skills share word for word.
+
+The docstring of each script lists what it checks and how to exempt a line. An exemption needs a reason.
+
+Pre-commit runs all three, and `check_drift.py` runs there with `--offline`. The `Drift` workflow runs them on a pull request and once a week. The weekly run fails when a pin lags its upstream, and it keeps one tracking issue open.
 
 Each `SKILL.md` has `<!-- drift: depends-on: ... -->` on line 6. That comment lists the upstreams the skill states facts about. There is no `last-verified` date. `git log pins.toml` records when a pin last moved.
 
-A skill restates nothing that `portolan <cmd> --help`, the spec, or rashid output can answer. Cite a spec rule by its id, such as `PORTO-CORE-081`. Do not paraphrase the rule. To show a wrong command on purpose, put `<!-- drift-skip: <reason> -->` on the line before the fence.
+To move a pin, edit `pins.toml` and run the scripts. Read each line that `fill_versions.py` changes, because the behavior it describes may have changed too. Fix every finding in the same pull request.
 
-To move a pin, edit `pins.toml`. Then run the checker and fix every finding in the same pull request.
+## What belongs in a skill
+
+A skill restates nothing that `portolan <cmd> --help`, the spec, rashid output, or another skill can answer. Before you add text, search `skills/` for the subject. If a skill already covers it, edit that text or link to it. Each fact has one owner, and every other file links to the owner. Cite a spec rule by its id, such as `PORTO-CORE-081`, and do not paraphrase it.
+
+New text must prevent a mistake. Name that mistake in the pull request. If you cannot name one, leave the text out.
+
+When a skill is too long, delete text that no longer helps, or move a whole section to a reference file. Never shorten a skill by compressing its sentences. Write full, plain sentences.
+
+Do not type an upstream version by hand. `fill_versions.py` fills it from `pins.toml`.
