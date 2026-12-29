@@ -84,9 +84,9 @@ describe the releases that had a version number.
 - The bbox filter in `reading-portolan` keeps features that cross the edge of the
   search window (#117).
 - The fact collector no longer hangs on a large catalog (#100).
-- Code in the documents of a local catalog can no longer change the catalog while
-  `catalog-grader` runs it. Past the first 2 GB of files, the grader cannot
-  prevent a change, so it reports one instead.
+- The grader runs documented code against an independent copy of a local catalog.
+  If the catalog cannot be copied within the disk budget, the grader skips the
+  documented code and reports the reason.
 - Claim checks that use spatial functions or `IS DISTINCT FROM` run, and a check
   that cannot run does not count as a failure (#147).
 - `report-catalog-issue` stops for a catalog that the registry removed (#88).

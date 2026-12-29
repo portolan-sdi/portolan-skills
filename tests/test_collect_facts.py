@@ -690,9 +690,7 @@ SIBLING_AND_OWN = pytest.mark.parametrize("target", ["../rivers", ".", BASE + "r
 
 
 @SIBLING_AND_OWN
-@pytest.mark.parametrize("copy_limit", [2_000_000_000, 0])
-def test_documented_code_cannot_change_the_catalog(facts_mod, catalog, tmp_path, monkeypatch, target, copy_limit):
-    monkeypatch.setattr(facts_mod, "COPY_LIMIT", copy_limit)
+def test_documented_code_cannot_change_the_catalog(facts_mod, catalog, tmp_path, monkeypatch, target):
     # A file system that can clone would hide the fallback for large files.
     monkeypatch.setattr(facts_mod, "clone", lambda source, target: False)
     (catalog / "roads" / "README.md").write_text(
@@ -722,13 +720,17 @@ def test_an_overwrite_changes_only_the_copy(facts_mod, catalog, tmp_path, target
     assert tree(catalog) == before
 
 
-def test_a_change_to_a_linked_file_is_reported(facts_mod, catalog, tmp_path, monkeypatch, capsys):
+def test_large_catalog_code_is_skipped_when_copy_cannot_fit(facts_mod, catalog, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(facts_mod, "COPY_LIMIT", 0)
     monkeypatch.setattr(facts_mod, "clone", lambda source, target: False)
     (catalog / "roads" / "README.md").write_text("# r\n```python\nopen('../rivers/thumbnail.png', 'w').write('x')\n```\n")
+    before = tree(catalog)
     facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links")
-    assert facts["catalog_files_changed"] == [{"file": "rivers/thumbnail.png", "after": "roads/README.md:2"}]
-    assert "rivers/thumbnail.png" in capsys.readouterr().err
+    [block] = [q for q in facts["queries"] if q["doc"] == "README.md"]
+    assert block["ok"] is None and block["environment_error"]
+    assert "copy limit" in block["error"]
+    assert facts["catalog_files_changed"] == [] and tree(catalog) == before
+    assert any(q["doc"] == "README.md" for q in facts["code_blocks_not_run"])
 
 
 def test_output_inside_the_catalog(facts_mod, catalog):

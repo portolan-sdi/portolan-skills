@@ -694,12 +694,12 @@ def file_state(path: str, copy: bool = False) -> tuple | None:
     return (info.st_size, info.st_mtime_ns, *((info.st_mode, info.st_ino, info.st_ctime_ns) if copy else ()))
 
 
-class CatalogCopy:
-    """A copy of the local catalog, which documented code can change.
+class CatalogCopyError(Exception):
+    """There is no complete independent copy for documentation code to use."""
 
-    Files above COPY_LIMIT are links to the real files. A change to one of them
-    cannot be prevented, so it is reported in `changed`.
-    """
+
+class CatalogCopy:
+    """An independent copy of the local catalog, which documented code can change."""
 
     def __init__(self, source: str, work: Path, skip: set[str]):
         self.source, self.work = source, work
@@ -713,7 +713,6 @@ class CatalogCopy:
         self.target = tempfile.mkdtemp(prefix="catalog-", dir=self.work)
         self.copies: dict[str, tuple | None] = {}
         self.cloned: set[str] = set()
-        self.linked: set[str] = set()
         for folder in self.folders:
             os.makedirs(os.path.join(self.target, folder), exist_ok=True)
         room = min(COPY_LIMIT, shutil.disk_usage(self.work).free // 2)
@@ -722,17 +721,19 @@ class CatalogCopy:
                 self.cloned.add(name)
                 self.copies[name] = file_state(os.path.join(self.target, name), copy=True)
                 continue
-            room -= state[0] if state else 0
+            if state is None:
+                raise CatalogCopyError(f"cannot read {name} for the local catalog copy")
+            room -= state[0]
             if room < 0:
-                self.linked.add(name)
+                raise CatalogCopyError("the local catalog exceeds the copy limit or available disk space")
             self.place(name)
 
     def find(self, folder: str, skip: set[str], parents: set[str]) -> None:
         self.folders.append(os.path.relpath(folder, self.source))
         try:
             entries = list(os.scandir(folder))
-        except OSError:  # The user cannot read this folder.
-            return
+        except OSError as exc:
+            raise CatalogCopyError(f"cannot read {folder}: {exc}") from exc
         for entry in entries:
             real = os.path.realpath(entry.path)
             if entry.is_dir():
@@ -745,13 +746,11 @@ class CatalogCopy:
         source, target = os.path.join(self.source, name), os.path.join(self.target, name)
         if os.path.lexists(target):
             os.unlink(target)
-        if name in self.linked:
-            os.symlink(source, target)
-        elif not (name in self.cloned and clone(source, target)):
+        if not (name in self.cloned and clone(source, target)):
             try:
                 shutil.copyfile(source, target)
-            except OSError:  # The user cannot read this file, so the code cannot either.
-                Path(target).unlink(missing_ok=True)
+            except OSError as exc:
+                raise CatalogCopyError(f"cannot copy {name}: {exc}") from exc
         self.copies[name] = file_state(target, copy=True)
 
     def restore(self) -> None:
@@ -763,7 +762,7 @@ class CatalogCopy:
                 print(f"WARNING: {name} changed in the catalog while {PLACE} ran", file=sys.stderr)
         try:
             self.undo()
-        except OSError:  # For example, the block took away the permission of a folder.
+        except (CatalogCopyError, OSError):  # For example, a block removed access to a folder.
             self.build()
 
     def undo(self) -> None:
@@ -786,6 +785,7 @@ class CatalogCopy:
 
 
 CATALOG_COPY: CatalogCopy | None = None
+CATALOG_COPY_ERROR: str | None = None
 PLACE = ""
 
 
@@ -797,13 +797,19 @@ def note_place(place: str) -> None:
 
 def work_dir(doc_ref: str, local_root: str | None) -> tuple[str, str]:
     """Return the directory to run a document's code in, and the copy of the catalog."""
-    global CATALOG_COPY
+    global CATALOG_COPY, CATALOG_COPY_ERROR
     work = OUT_DIR / "work"
     work.mkdir(parents=True, exist_ok=True)
     if not local_root:
         return tempfile.mkdtemp(dir=work), ""
+    if CATALOG_COPY_ERROR:
+        raise CatalogCopyError(CATALOG_COPY_ERROR)
     if CATALOG_COPY is None:
-        CATALOG_COPY = CatalogCopy(local_root, work, {str(OUT_DIR), str(work)})
+        try:
+            CATALOG_COPY = CatalogCopy(local_root, work, {str(OUT_DIR), str(work)})
+        except (CatalogCopyError, OSError) as exc:
+            CATALOG_COPY_ERROR = str(exc)
+            raise CatalogCopyError(CATALOG_COPY_ERROR) from exc
     folder = os.path.relpath(os.path.dirname(doc_ref), local_root)
     if is_url(doc_ref) or folder.split(os.sep)[0] == "..":
         return tempfile.mkdtemp(dir=work), CATALOG_COPY.target
@@ -813,8 +819,13 @@ def work_dir(doc_ref: str, local_root: str | None) -> tuple[str, str]:
 
 
 def restore_copy() -> None:
+    global CATALOG_COPY_ERROR
     if CATALOG_COPY:
-        CATALOG_COPY.restore()
+        try:
+            CATALOG_COPY.restore()
+        except (CatalogCopyError, OSError) as exc:
+            CATALOG_COPY_ERROR = f"cannot restore the catalog copy: {exc}"
+            print(CATALOG_COPY_ERROR, file=sys.stderr)
 
 
 def classify(out: dict, text: str) -> dict:
@@ -887,7 +898,10 @@ def query(sql: str, timeout: int, max_rows: int = 200, spatial: bool = False, cw
 def run_sql(code: str, doc_ref: str, local_root: str | None, timeout: int, max_rows: int = 5, spatial: bool = False) -> dict:
     """Run SQL from a document."""
     sql, relative = prepare_sql(code, doc_ref)
-    cwd, copy = work_dir(doc_ref, local_root)
+    try:
+        cwd, copy = work_dir(doc_ref, local_root)
+    except CatalogCopyError as exc:
+        return {"ok": None, "environment_error": True, "error": str(exc)}
     try:
         out = query(localize(sql, copy) if copy else sql, timeout, max_rows, spatial, cwd)
     finally:
@@ -966,7 +980,10 @@ def run_python(code: str, doc_ref: str, local_root: str | None, timeout: int) ->
     code, dropped = strip_magics(code)
     relative = [] if is_url(doc_ref) else python_paths(code, doc_ref)
     packages = python_packages(code)
-    cwd, copy = work_dir(doc_ref, local_root)
+    try:
+        cwd, copy = work_dir(doc_ref, local_root)
+    except CatalogCopyError as exc:
+        return {"ok": None, "environment_error": True, "error": str(exc)}
     script = os.path.join(cwd, "_block.py")
     if shutil.which("uv"):
         argv = ["uv", "run", "--no-project", "--quiet", "--python", "3.12"]
@@ -989,7 +1006,10 @@ def run_python(code: str, doc_ref: str, local_root: str | None, timeout: int) ->
 
 
 def run_shell(code: str, doc_ref: str, local_root: str | None, timeout: int) -> dict:
-    cwd, copy = work_dir(doc_ref, local_root)
+    try:
+        cwd, copy = work_dir(doc_ref, local_root)
+    except CatalogCopyError as exc:
+        return {"ok": None, "environment_error": True, "error": str(exc)}
     script = os.path.join(cwd, "_block.sh")
     try:
         Path(script).write_text(localize(code, copy, paths_only=True) if copy else code, encoding="utf-8")
@@ -1909,7 +1929,7 @@ OUT_DIR = Path(".")
 
 
 def main(argv: list[str] | None = None) -> int:
-    global OUT_DIR, BASE_URL, LOCAL_ROOT, CATALOG_COPY
+    global OUT_DIR, BASE_URL, LOCAL_ROOT, CATALOG_COPY, CATALOG_COPY_ERROR
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("catalog", help="root catalog.json URL or local catalog directory")
     ap.add_argument("--out", required=True, type=Path, help="directory for facts.json and source files")
@@ -1944,6 +1964,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--base-url needs a local catalog directory")
     LOCAL_ROOT = local_root or ""
     CATALOG_COPY = None
+    CATALOG_COPY_ERROR = None
     BASE_URL = args.base_url.removesuffix("catalog.json").rstrip("/") + "/" if args.base_url else ""
 
     crawl = Crawl(catalog, OUT_DIR, local_root, args.timeout, args.max_nodes)
@@ -2017,7 +2038,7 @@ def main(argv: list[str] | None = None) -> int:
     facts["queries"] = [] if args.no_code else run_doc_code(crawl, args.max_blocks, args.timeout, args.run_shell)
     facts["claim_checks"] = [] if args.no_code else run_claim_checks(crawl, args.max_blocks, args.timeout)
     facts["catalog_files_changed"] = CATALOG_COPY.changed if CATALOG_COPY else []
-    ran = {(q["node"], q["doc"], q["line"]) for q in facts["queries"]}
+    ran = {(q["node"], q["doc"], q["line"]) for q in facts["queries"] if q.get("ok") is not None}
     facts["code_blocks_not_run"] = [
         {"node": n["path"] or ".", "doc": kind, "lang": b.lang or "(none)", "line": b.line}
         for n in crawl.nodes
@@ -2074,7 +2095,7 @@ def main(argv: list[str] | None = None) -> int:
         "seconds": round(time.time() - started, 1),
     }
     (OUT_DIR / "facts.json").write_text(json.dumps(facts, indent=2, ensure_ascii=False))
-    shutil.rmtree(OUT_DIR / "work", ignore_errors=True)  # Leaves symlink targets intact.
+    shutil.rmtree(OUT_DIR / "work", ignore_errors=True)
     print(f"wrote {OUT_DIR / 'facts.json'}")
     print(json.dumps(facts["summary"], indent=2))
     return 0
