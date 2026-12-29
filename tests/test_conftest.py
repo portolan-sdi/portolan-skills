@@ -28,6 +28,6 @@ def test_exit_code(tmp_path, test, ci, code):
     shutil.copy(CONFTEST, tmp_path)
     (tmp_path / "test_x.py").write_text(test + "def test_b(): pass\n" if test is TEST_SKIP else test)
     (tmp_path / "test_y.py").write_text("def test_c(): pass\n")
-    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)], capture_output=True, text=True, env={**os.environ, "CI": ci})
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)], capture_output=True, text=True, cwd=tmp_path, env={**os.environ, "CI": ci})
     assert run.returncode == code, run.stdout
     assert ("skipped in CI" in run.stdout) == bool(code)
