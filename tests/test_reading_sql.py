@@ -246,8 +246,9 @@ def test_axis_order_example(spatial):
     def xy():
         return [round(float(n)) for n in re.findall(r"-?[\d.]+", spatial.execute(sql).fetchone()[0])]
 
-    # From pyproj, with and without always_xy.
-    assert xy() == [545465, 6867305]
+    # Web Mercator x is the radius times the longitude in radians:
+    # 6378137 * radians(4.9) = 545465.505. y and the swapped pair are from pyproj.
+    assert xy() == [545466, 6867305]
     spatial.execute("SET geometry_always_xy = false")
     assert xy() == [5829802, 546132]
 

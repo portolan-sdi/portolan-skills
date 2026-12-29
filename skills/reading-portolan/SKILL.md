@@ -386,7 +386,7 @@ curl -s $COLL/collection.json \
 
 ### Read tiles that change with the zoom
 
-Some tiles show grid cells at low zoom and features at high zoom. A cell on the edge of a tile is in both tiles, so count each cell identifier once. Layers declare whole zoom levels. Pick the layer from the whole number below the current zoom, with `Math.floor(map.getZoom())`.
+Some tiles show grid cells at low zoom and features at high zoom. Two neighbouring tiles can both hold the same cell, so count each cell identifier once. Layers declare whole zoom levels. Pick the layer from the whole number below the current zoom, with `Math.floor(map.getZoom())`.
 
 A 64-bit cell identifier loses digits when JavaScript reads it from a tile as a number. Compare identifiers as text. When a file has an `h3_res` column, filter on one resolution before you add anything up. Otherwise you count every feature once for each resolution.
 

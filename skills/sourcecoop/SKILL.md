@@ -88,7 +88,8 @@ source-coop product view {org}/{product} --json
 source-coop member list {org}/{product}
 ```
 
-`product view --json` gives the product's `s3_uri` and `s3_endpoint` in the form for the aws CLI. Do not copy them into `.env`. Use the values from [Step 1](#step-1-gather-information). The product's member list leaves out members of the organization, so run `source-coop member list {org}` for them too. 
+`product view --json` gives the product's `s3_uri` and `s3_endpoint` in the form for the aws CLI. Do not copy them into `.env`. Use the values from [Step 1](#step-1-gather-information). The product's member list leaves out members of the organization, so run `source-coop member list {org}` for them too.
+
 When the product does not exist, the push fails with [`bucket not found`](#bucket-not-found). Create the product first:
 
 ```bash

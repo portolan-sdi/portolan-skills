@@ -19,7 +19,7 @@ SELECT ST_AsText(ST_Transform(ST_Point(4.9, 52.37), 'EPSG:4326', 'EPSG:3857')) A
 
 | `geometry_always_xy` | Result |
 |---|---|
-| `true` | about (545465, 6867305), which is correct |
+| `true` | about (545466, 6867305), which is correct |
 | `false` | about (5829802, 546132), which is in the sea near Somalia |
 
 Test your own query with one point whose place you know.
