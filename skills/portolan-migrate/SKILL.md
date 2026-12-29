@@ -65,7 +65,7 @@ Git is not a backup of the dataset, because the data files are not in the reposi
 
 ### Compare the published files with yours
 
-Download the published metadata, and compare the content of each file with your local copy. The better version can be the published one. In one migration, only the server still had a `metadata.yaml` with a title, a description, and a licence. A new extraction had replaced the local file with a template.
+Download the published files into a separate directory, and compare their checksums with your local copy. Include data and metadata. For large partitioned datasets, use the smaller comparison below. The better version can be the published one. In one migration, only the server still had a `metadata.yaml` with a title, a description, and a licence. A new extraction had replaced the local file with a template.
 
 Look also for files that the metadata names and the server does not have, and for files on the server that nothing names.
 
