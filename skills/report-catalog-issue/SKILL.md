@@ -85,7 +85,7 @@ Schema
 
 ### What you found
 
-The root catalog declares no `title` and no `stac_extensions`. Both are MUST fields. The registry lists the catalog by its slug and records no Portolan spec version. Add a `title` and the v0.3.0 schema URI to `stac_extensions`.
+The root catalog declares no `title` and no `stac_extensions`. Both are MUST fields. The registry lists the catalog by its slug and records no Portolan spec version. Add a `title` and the Portolan v0.3.0 schema URI to `stac_extensions`.
 
 ### How you hit it
 

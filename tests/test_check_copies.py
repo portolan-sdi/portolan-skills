@@ -54,6 +54,23 @@ def test_exemption_needs_a_reason(copies, tmp_path, comment, count):
     assert len(copies.find_copies(folder)) == count
 
 
+def test_exemption_in_the_second_file(copies, tmp_path):
+    folder = skills(tmp_path, one=TWELVE, two=f"<!-- copy-ok: both need the safety warning -->\n{TWELVE}\n")
+    assert copies.find_copies(folder) == []
+
+
+def test_punctuation_does_not_hide_a_copy(copies, tmp_path):
+    folder = skills(tmp_path, one=f"- {TWELVE.replace(' link ', ' link - ')}\n", two=TWELVE.replace(" page ", " page -- "))
+    [found] = copies.find_copies(folder)
+    assert ": 12 words" in found
+
+
+def test_a_long_copy_is_one_finding(copies, tmp_path):
+    long = " ".join(f"word{n}" for n in range(40))
+    [found] = copies.find_copies(skills(tmp_path, one=long, two=long))
+    assert ": 40 words" in found
+
+
 def test_cited_ids(copies, tmp_path):
     folder = skills(tmp_path, one="PORTO-CORE-001 PORTO-CORE-002", two="(PORTO-CORE-001)")
     assert copies.cited_ids(folder) == {"PORTO-CORE-001": {"one", "two"}}

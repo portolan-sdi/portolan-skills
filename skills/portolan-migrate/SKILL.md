@@ -177,8 +177,7 @@ Where rashid and the spec disagree, the spec decides. File the disagreement agai
 
 ### Pin the version
 
-<!-- keep-version: 0.1.8, 0.2.0 - the range in the template -->
-The template's `tests/test_conformance.py` requires rashid `>=0.1.8,<0.2.0` on `PATH`. For rashid 0.5.2, change that range to `>=0.5.2,<0.6.0` and update both version tuples. Use the same version in the repository virtualenv and CI.
+The template's `tests/test_conformance.py` requires rashid `>=0.5.2,<0.6.0` on `PATH`. Use the same version in the repository virtualenv and CI.
 
 Then check which one you are invoking. `portolan check` imports rashid from the CLI's own environment, while a bare `rashid check` uses whatever is on `PATH`. They are routinely different versions on the same machine. Re-running with a newer validator and getting an identical error count is a finding. It can mean the rules you care about never ran.
 
@@ -186,8 +185,8 @@ Then check which one you are invoking. `portolan check` imports rashid from the 
 
 Every catalog and collection MUST declare the versioned Portolan schema URI in `stac_extensions` (PORTO-CORE-006). rashid reads the profile version from the **root** catalog and flags every object whose URI differs from it as `PTL-CNF-002`. Measured on a 197-object catalog by flipping only the root URI, that is 196 findings, one per object. Set the version once, at the root, and make the per-collection pass match it.
 
-<!-- keep-version: 0.9.0, v0.2.0 - what older releases stamped -->
-Take the version from the spec release you are targeting. The CLI stamps the highest schema version the installed rashid bundles, so what it writes tracks a dependency rather than your target. portolan-cli 0.10.0 requires rashid 0.5 and stamps v0.3.0. portolan-cli 0.9.0 and earlier stamped v0.2.0, so a catalog they wrote declares v0.2.0 at the root. Read the root URI before you migrate. Set it explicitly when your target differs from what the CLI writes, and check it with standalone rashid 0.5.2. The reference generators keep the URI in a module constant so the choice is explicit.
+<!-- keep-version: 0.9.0 - what older releases stamped -->
+Take the version from the spec release you are targeting. The CLI stamps the highest schema version the installed rashid bundles, so what it writes tracks a dependency rather than your target. portolan-cli 0.10.0 stamps Portolan v0.3.0. portolan-cli 0.9.0 and earlier stamped v0.2.0, so a catalog they wrote declares v0.2.0 at the root. Read the root URI before you migrate. Set it explicitly when your target differs from what the CLI writes, and check it with standalone rashid 0.5.2. The reference generators keep the URI in a module constant so the choice is explicit.
 
 ### Check staged partitions before publishing
 
