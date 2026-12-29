@@ -22,7 +22,7 @@ To check that you have the tools, run `uv run skills/portolan-cli/scripts/prefli
 
 ## Step 1: Resolve the catalog against the registry
 
-Only a registered catalog can be reported. The registry export lists every one. Each child link includes the registry id.
+Only a registered catalog can be reported. The registry export lists every one. Each child link includes the registry id. The registry updates the export once a day, so a catalog that was merged today can be missing.
 
 ```bash
 # Accepts either the registry id or the catalog.json URL
