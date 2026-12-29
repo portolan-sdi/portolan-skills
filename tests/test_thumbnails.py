@@ -334,6 +334,15 @@ def test_holes_stay_empty(tmp_path):
     assert pixel(im, 1.5, 1, F)[3] == 0 and pixel(im, 0.5, 1, F)[3] > 0
 
 
+def test_footprints_in_a_file_with_nested_columns(tmp_path):
+    """items.parquet holds lists and structs, which render.py once stopped at."""
+    from shapely.geometry import box
+    p = tmp_path / "items.parquet"
+    gpd.GeoDataFrame({"links": [[{"rel": "self"}, {"rel": "root"}]], "assets": [{"data": {"href": "a.tif"}}]},
+                     geometry=[box(0, 0, 3, 2)], crs="OGC:CRS84").to_parquet(p)
+    assert pixel(render_local.draw(vector_info(p), {}, F, 300), 1, 1, F)[3] > 0
+
+
 # --- the gate and the record -------------------------------------------------
 
 def gray(n=0):

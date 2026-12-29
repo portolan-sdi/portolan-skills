@@ -301,8 +301,10 @@ def vector(path, style, frame, W, H, zoom, scale=1):
         geom = r.pop("$geom")
         if geom is None or geom.is_empty:
             continue
-        row = {c: v.item() if hasattr(v, "item") else v for c, v in r.items()
-               if v is not None and not (isinstance(v, float) and math.isnan(v))}
+        # Lists and structs, such as the assets in items.parquet, set no color.
+        row = {c: v.item() if isinstance(v, np.generic) else v for c, v in r.items()
+               if v is not None and not isinstance(v, (np.ndarray, list, dict))
+               and not (isinstance(v, float) and math.isnan(v))}
         row["$geometry"] = geom.geom_type
         rows.append((row, [p for p in getattr(geom, "geoms", [geom])]))
 
