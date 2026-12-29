@@ -12,4 +12,16 @@ repos:
         entry: uv run scripts/check_drift.py --offline
         language: system
         pass_filenames: false
-        files: ^skills/.*\.md$|^pins\.toml$|^scripts/check_drift\.py$
+        files: ^skills/|^pins\.toml$|^scripts/check_drift\.py$
+      - id: fill-versions
+        name: Fill versions from pins.toml
+        entry: uv run scripts/fill_versions.py
+        language: system
+        pass_filenames: false
+        files: ^skills/|^README\.md$|^evals/|^pins\.toml$|^scripts/fill_versions\.py$
+      - id: check-copies
+        name: Check for text copied between skills
+        entry: uv run scripts/check_copies.py
+        language: system
+        pass_filenames: false
+        files: ^skills/.*\.md$|^scripts/check_copies\.py$
