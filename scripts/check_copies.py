@@ -31,8 +31,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MIN_WORDS = 12
 WORD_RE = re.compile(r"[A-Za-z0-9_./:$-]+")
-COPY_OK_RE = re.compile(r"<!--\s*copy-ok:\s*.{8,}?\s*-->")
-COMMENT_RE = re.compile(r"<!--.*?-->")
+COMMENT_RE = re.compile(r"<!--(.*?)--!?>", re.DOTALL)
+COPY_OK_RE = re.compile(r"\s*copy-ok:\s*\S.{6,}\S\s*", re.DOTALL)
 ID_RE = re.compile(r"\b(?:PORTO-(?:CORE|FMT)|PTL-[A-Z]{3})-\d{3}\b")
 
 
@@ -47,10 +47,17 @@ class Page:
 def read_page(path: Path, skills_dir: Path) -> Page:
     words: list[tuple[str, int]] = []
     exempt: set[int] = set()
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if COPY_OK_RE.search(line):
-            exempt |= {number, number + 1}
-        for word in WORD_RE.findall(COMMENT_RE.sub(" ", line)):
+
+    def blank(comment: re.Match[str]) -> str:
+        """Remove a comment, keep its line breaks, and note an exemption."""
+        if COPY_OK_RE.fullmatch(comment.group(1)):
+            first = text.count("\n", 0, comment.start()) + 1
+            exempt.update(range(first, first + comment.group(0).count("\n") + 2))
+        return " " + "\n" * comment.group(0).count("\n")
+
+    text = path.read_text(encoding="utf-8")
+    for number, line in enumerate(COMMENT_RE.sub(blank, text).split("\n"), start=1):
+        for word in WORD_RE.findall(line):
             word = word.lower().strip(".:")
             if any(c.isalnum() for c in word):
                 words.append((word, number))
