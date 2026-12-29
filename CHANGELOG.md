@@ -23,9 +23,76 @@ describe the releases that had a version number.
 - The [catalog-grader evaluation](evals/catalog-grader/README.md) tests the
   skill against saved catalog data. Pull requests test the scorer, and
   maintainers can start a full evaluation from a workflow.
+- `portolan-styles` is a new skill. It measures the data, writes and checks map
+  styles, and keeps one class table for a classified raster (#98, #106, #122,
+  #131, #132).
+- `portolan-thumbnails` draws COG and GeoParquet files without chiitiler. It
+  searches for a frame, records it, and makes a contact sheet (#98, #115, #118,
+  #129).
+- `catalog-grader` can grade a local catalog before you publish it, with
+  `--base-url` (#104). It also reports styles that the tiles cannot draw, legend
+  gaps, shared thumbnails, unlikely metadata, and distant features (#155).
+- A preflight script lists missing tools, versions that differ from `pins.toml`,
+  and an old copy of the skills (#109).
+- `portolan-bootstrap` has reference pages for mirrors, collection layout,
+  rasters, build checks, large builds, and `AGENTS.md`.
+- `enrich-metadata` covers licence evidence and the decision to republish,
+  provider roles, column descriptions, known issues, dates, and processing notes.
+  Its new scripts check rights, find personal email addresses, and collect column
+  descriptions.
+- `reading-portolan` has reference pages for joins, spatial queries, rasters, and
+  survey statistics (#112, #119, #126, #128, #136).
+- `automated-catalog-updates` covers fixed releases, with `check_upstream.py` and
+  an example workflow, and sources that keep no history or stop working (#107,
+  #113, #130).
+- `register-catalog` covers removal and deprecation (#88).
+- `portolan-migrate` explains how to keep old data addresses working, with
+  `check_urls.py` (#125).
+- `sourcecoop` covers product creation, reader addresses for partitions, and bulk
+  uploads. `portolan-cli` covers other hosts, such as Cloudflare R2 (#108, #116,
+  #123).
+- Evaluation suites for `portolan-bootstrap` and `reading-portolan`.
+- `pins.toml` also pins gpio, tylertoo, tippecanoe, duckdb, chiitiler, and
+  Node.js. `scripts/fill_versions.py` writes the versions into the skills, and
+  `scripts/check_copies.py` finds text that two skills share word for word.
+
+### Changed
+
+- A new catalog keeps its metadata in a git repository unless the user declines
+  (#151).
+- `portolan-bootstrap` is a guide to the steps, approvals, and handoffs. Style
+  text is in `portolan-styles`.
+- `portolan-thumbnails` uses the Portolan tile service for basemaps and fonts,
+  with `portolan-paper` as the default (#66, #149). It installs a pinned
+  chiitiler from npm and needs uv. `render.py` replaces `render_one.sh` and
+  `pick_basemap.sh` (#103).
+- `customize-portolan-browser` describes portolan-browser 03b6b88.
+- The grader report states conformance, content, and coverage separately. The
+  overall grade is calculated as before. The schema is
+  `catalog-grader-report/2` (#127).
+- An update job publishes a new `updated` date for each collection that it
+  checked, even when nothing changed.
+- The weekly drift check watches only the files that the skills describe, and
+  closes its issue after a clean run (#144).
+
+### Removed
+
+- `fix_styles.py`. `lint_style.py` in `portolan-styles` replaces it.
 
 ### Fixed
 
+- The bbox filter in `reading-portolan` keeps features that cross the edge of the
+  search window (#117).
+- The fact collector no longer hangs on a large catalog (#100).
+- Claim checks that use spatial functions or `IS DISTINCT FROM` run, and a check
+  that cannot run does not count as a failure (#147).
+- `report-catalog-issue` stops for a catalog that the registry removed (#88).
+- A converted SLD no longer draws missing values in black (#122).
+- `probe-upstream.sh` reports a missing capability in its exit code and follows
+  redirects.
+- The bootstrap commands for `portolan init` and `portolan metadata init` run
+  without a prompt and in an order that works.
+- Skills no longer link to specification pages that were deleted (#110).
 - `portolan-thumbnails` follows the catalog's publishing method.
 - `git-backed-catalog` preserves the `@AGENTS.md` import outside the organization.
 - `sourcecoop` pushes with portolan-cli 0.8.0 on the first try (#65). The skill
