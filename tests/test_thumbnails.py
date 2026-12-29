@@ -332,6 +332,25 @@ def test_raster_opens_an_overview_that_matches_the_frame(tmp_path, monkeypatch):
     assert pixel(im, 0.5, 0.5, zoomed) == (255, 0, 0, 255)
 
 
+@pytest.mark.parametrize("crs,bounds,shape,viewport,size,expected", [
+    # The transformed envelope wraps at 180°, while these source pixels are 170° to 190°.
+    ("EPSG:4326", (170, -10, 190, 10), (80, 80), (170, -10, 190, 10), (20, 20), 2),
+    # The polar projection's envelope suggests factor 4, but local scale requires full resolution.
+    ("EPSG:3413", (-2000000, -2000000, 2000000, 2000000), (400, 400), (-180, 70, 180, 85), (100, 100), None),
+    # The frame covers the world's width but Web Mercator cannot represent the poles.
+    ("EPSG:4326", (-180, -90, 180, 90), (400, 200), (-180, -85, 180, 85), (100, 80), 1),
+    # A zoomed detail with ratio between 1 and 2 cannot use the whole-image upsampling tolerance.
+    ("EPSG:4326", (0, 0, 3, 2), (60, 40), (0.25, 0.25, 0.75, 0.75), (6, 6), None),
+])
+def test_overview_selection_with_transformed_bounds(crs, bounds, shape, viewport, size, expected):
+    box = [float(v) for v in (frame.mx(viewport[0]), frame.my(viewport[1]), frame.mx(viewport[2]), frame.my(viewport[3]))]
+    with rasterio.io.MemoryFile() as mem:
+        with mem.open(driver="GTiff", width=shape[0], height=shape[1], count=1, dtype="uint8", crs=crs,
+                      transform=rasterio.transform.from_bounds(*bounds, *shape)) as src:
+            src.build_overviews([2, 4, 8], rasterio.enums.Resampling.nearest)
+            assert render_local.overview_index(src, box, *size) == expected
+
+
 def test_class_colours_win_and_a_nodata_class_is_clear(tmp_path):
     asset = {"bands": [{"classification:classes": [
         {"value": 1, "name": "forest", "color_hint": "00ff00"},

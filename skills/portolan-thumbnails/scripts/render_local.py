@@ -125,12 +125,55 @@ def stretch(d, scale, valid):
     return np.clip((d.astype(float) - lo) / max(hi - lo, 1e-12), 0, 1)
 
 
+def overview_index(src, box, width, height):
+    """Coarsest available overview that preserves the requested frame resolution."""
+    from rasterio.warp import transform, transform_bounds
+
+    overviews = src.overviews(1)
+    if not overviews:
+        return None
+    left, bottom, right, top = transform_bounds("EPSG:3857", src.crs, *box)
+    if src.crs.is_geographic and right < left:
+        right += 360
+    bounds = src.bounds
+    full_world = src.crs.is_geographic and box[2] - box[0] >= float(mx(180) - mx(-180)) - 1
+    if src.crs.is_geographic:
+        # Align the unwrapped longitude interval with the raster's longitude domain.
+        longitude_width = right - left
+        if full_world:
+            left, right = bounds.left, bounds.left + 360
+        else:
+            left += 360 * round((bounds.left - left) / 360)
+            right = left + longitude_width
+    if src.crs.is_geographic or src.crs.to_epsg() == 3857:
+        ratio = min((right - left) / (width * src.res[0]), (top - bottom) / (height * src.res[1]))
+        whole = (left <= bounds.left + src.res[0] and right >= bounds.right - src.res[0]
+                 and bottom <= bounds.bottom + src.res[1] and top >= bounds.top - src.res[1])
+        # A whole-raster card may upsample a stored preview by at most twice.
+        if (whole or full_world) and ratio >= 1:
+            ratio *= 2
+    else:
+        # A projected envelope can exaggerate the scale where the output grid
+        # rotates or contracts. Sample local output-pixel steps in source pixels.
+        dx, dy = (box[2] - box[0]) / width, (box[3] - box[1]) / height
+        xs, ys = np.meshgrid(np.linspace(box[0], box[2] - dx, 5), np.linspace(box[1], box[3] - dy, 5))
+        x, y = xs.ravel(), ys.ravel()
+        u, v = transform("EPSG:3857", src.crs, np.concatenate([x, x + dx, x]), np.concatenate([y, y, y + dy]))
+        u0, ux, uy = np.split(np.asarray(u) / src.res[0], 3)
+        v0, vx, vy = np.split(np.asarray(v) / src.res[1], 3)
+        jacobian = np.stack([ux - u0, uy - u0, vx - v0, vy - v0], axis=-1).reshape(-1, 2, 2)
+        if not np.isfinite(jacobian).all():
+            return None
+        ratio = np.linalg.svd(jacobian, compute_uv=False).min()
+    usable = [i for i, factor in enumerate(overviews) if factor <= ratio]
+    return usable[-1] if usable else None
+
+
 def raster(path, coll, key, frame, W, H):
     import rasterio
     from rasterio.enums import ColorInterp, Resampling
     from rasterio.transform import from_bounds
     from rasterio.vrt import WarpedVRT
-    from rasterio.warp import transform_bounds
 
     box = [float(v) for v in (mx(frame[0]), my(frame[1]), mx(frame[2]), my(frame[3]))]
     with ExitStack() as stack:
@@ -140,21 +183,10 @@ def raster(path, coll, key, frame, W, H):
         except ValueError:
             palette = None
         kind, how, bidx, nodata = raster_plan(coll, key, palette, src.count)
-        overviews = src.overviews(1)
-        if overviews:
-            # Choose the coarsest overview that supplies the requested resolution.
-            # Opening it explicitly prevents the warp from reading full-resolution blocks.
-            left, bottom, right, top = transform_bounds("EPSG:3857", src.crs, *box)
-            ratio = min((right - left) / (W * src.res[0]), (top - bottom) / (H * src.res[1]))
-            # For a whole-raster card, a preview upsampled by at most twice is
-            # suitable. A detail frame needs the full requested resolution.
-            bounds = src.bounds
-            whole = (left <= bounds.left + src.res[0] and right >= bounds.right - src.res[0]
-                     and bottom <= bounds.bottom + src.res[1] and top >= bounds.top - src.res[1])
-            maximum = ratio * 2 if whole and ratio >= 1 else ratio
-            usable = [i for i, factor in enumerate(overviews) if factor <= maximum]
-            if usable:
-                src = stack.enter_context(rasterio.open(path, overview_level=usable[-1]))
+        level = overview_index(src, box, W, H)
+        if level is not None:
+            # Opening the overview explicitly prevents full-resolution block reads.
+            src = stack.enter_context(rasterio.open(path, overview_level=level))
         # Mixing two class codes gives a third class that is not there.
         method = Resampling.nearest if kind in ("classes", "intervals") else Resampling.bilinear
         opts = {} if src.nodata is not None or ColorInterp.alpha in src.colorinterp else {"add_alpha": True}
