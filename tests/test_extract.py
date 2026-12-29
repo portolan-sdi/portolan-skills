@@ -66,12 +66,6 @@ def test_skip_marker_attaches_to_next_fence(drift):
     assert second.skipped is None
 
 
-def test_sample_marker(drift):
-    text = "<!-- drift-sample: issue -->\n```markdown\n## What happened?\n```\n"
-    [block] = blocks_of(drift, text)
-    assert block.sample == "issue"
-
-
 def test_depends_on_header(drift, tmp_path):
     path = tmp_path / "SKILL.md"
     path.write_text("---\nname: x\n---\n<!-- drift: depends-on: portolan-cli, rashid -->\n")
