@@ -1,32 +1,39 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "catalog-grader-report/1",
+  "$id": "catalog-grader-report/2",
   "title": "Catalog grader report",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema",
     "catalog",
+    "publication_url",
     "repo",
     "grade",
-    "complete",
-    "incomplete_reasons",
-    "ceiling",
+    "conformance",
+    "content",
+    "coverage",
     "invented_claims",
     "areas",
     "a_requirements",
     "a_plus",
     "computation",
-    "findings",
-    "checked"
+    "findings"
   ],
   "properties": {
     "schema": {
-      "const": "catalog-grader-report/1"
+      "const": "catalog-grader-report/2"
     },
     "catalog": {
       "type": "string",
       "description": "The root catalog.json URL or directory you graded."
+    },
+    "publication_url": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The address of the published root catalog.json. For a catalog that is not published yet, its planned address, or null."
     },
     "repo": {
       "type": [
@@ -43,20 +50,75 @@
         "C",
         "D",
         "F"
-      ]
+      ],
+      "description": "The overall grade, after every rubric step."
     },
-    "complete": {
-      "type": "boolean",
-      "description": "If required facts are unavailable, set this to false."
-    },
-    "incomplete_reasons": {
-      "type": "array",
-      "items": {
-        "type": "string"
+    "conformance": {
+      "type": "object",
+      "description": "Whether the catalog follows the specification, as rashid reports it.",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "errors",
+        "warnings",
+        "rashid_version",
+        "spec_version",
+        "limit",
+        "reason"
+      ],
+      "properties": {
+        "result": {
+          "enum": [
+            "pass",
+            "fail",
+            "not-checked"
+          ],
+          "description": "pass: no errors. fail: one or more errors. not-checked: rashid did not run."
+        },
+        "errors": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "warnings": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "rashid_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spec_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The version in the schema URI of the root catalog."
+        },
+        "limit": {
+          "enum": [
+            "none",
+            "C",
+            "D",
+            "F"
+          ],
+          "description": "The grade limit from rubric step 1."
+        },
+        "reason": {
+          "type": "string"
+        }
       }
     },
-    "ceiling": {
+    "content": {
       "type": "object",
+      "description": "How useful the catalog is, without the conformance limit and without the A requirements.",
       "additionalProperties": false,
       "required": [
         "grade",
@@ -65,14 +127,93 @@
       "properties": {
         "grade": {
           "enum": [
-            "none",
+            "A",
+            "B",
             "C",
             "D",
-            "F"
-          ]
+            null
+          ],
+          "description": "The grade after rubric step 4. Use null when step 1 assigns F."
         },
         "reason": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "description": "How much of the catalog this review verified.",
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "incomplete_reasons",
+        "collections_total",
+        "collections_read",
+        "claims_checked",
+        "queries_run",
+        "queries_failed",
+        "unverified"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean",
+          "description": "If required facts are unavailable, set this to false."
+        },
+        "incomplete_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "collections_total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The number of collections in facts.json."
+        },
+        "collections_read": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The paths of nodes whose documents you read in full."
+        },
+        "claims_checked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queries_run": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "summary.code_blocks_run in facts.json."
+        },
+        "queries_failed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "summary.code_blocks_failed in facts.json."
+        },
+        "unverified": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "quote",
+              "where",
+              "reason"
+            ],
+            "properties": {
+              "quote": {
+                "type": "string"
+              },
+              "where": {
+                "$ref": "#/$defs/where"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },
@@ -207,51 +348,6 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/finding"
-      }
-    },
-    "checked": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "collections_read",
-        "claims_checked",
-        "unverified"
-      ],
-      "properties": {
-        "collections_read": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The paths of nodes whose documents you read in full."
-        },
-        "claims_checked": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "unverified": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "quote",
-              "where",
-              "reason"
-            ],
-            "properties": {
-              "quote": {
-                "type": "string"
-              },
-              "where": {
-                "$ref": "#/$defs/where"
-              },
-              "reason": {
-                "type": "string"
-              }
-            }
-          }
-        }
       }
     }
   },
