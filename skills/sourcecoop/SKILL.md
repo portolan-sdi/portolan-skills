@@ -45,13 +45,16 @@ Ask the user for:
 1. The Source Cooperative organization slug (required). Examples: `nlebovits`, `radiant-mlhub`, `vida`.
 2. The product name (optional). Defaults to the current directory name.
 
-The proxy addresses the account as the bucket and the repository as the key prefix. Build the remote URL from them:
+`portolan push` needs two values. The remote names the product as the bucket, and the endpoint carries the organization:
 
 ```
-s3://{org}/{product}/
+remote:    s3://{product}/
+endpoint:  https://data.source.coop/{org}
 ```
 
-The same URL form works for every storage region. Source Cooperative stores repositories in more than one region, such as `us-west-2`, `ca-central-1`, and an Azure region in West Europe. The proxy finds the region of the repository. The remote contains no region.
+Other S3 tools, such as the aws CLI, use a different form for the same place: `s3://{org}/{product}/` with the endpoint `https://data.source.coop`. Do not give that form to `portolan push`. When a push replaces files, it first copies the old ones to a backup folder in the product and deletes the copies at the end. Source Cooperative refuses that delete when the organization is the bucket, so the push fails. [Leftover push backups](#leftover-push-backups) explains how to clean up after such a push.
+
+The same two values work for every storage region. Source Cooperative stores repositories in more than one region, such as `us-west-2`, `ca-central-1`, and an Azure region in West Europe. The proxy finds the region of the product. The remote contains no region.
 
 Do not use a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/` or `s3://ca-central-1.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`.
 
@@ -82,24 +85,27 @@ source-coop product view {org}/{product} --json
 source-coop member list {org}/{product}
 ```
 
-`product view --json` gives the product's `s3_uri` and its proxy as `s3_endpoint`, which become the remote and the endpoint below. The product's member list leaves out members of the organization, so run `source-coop member list {org}` for them too. When the product does not exist, `source-coop product create {org}/{product}` creates it. Choose the data connection with care: you cannot change it after creation, and a read-only connection refuses every write.
+`product view --json` gives the product's `s3_uri` and `s3_endpoint` in the form for the aws CLI. Do not copy them into `.env`. Use the values from [Step 1](#step-1-gather-information). The product's member list leaves out members of the organization, so run `source-coop member list {org}` for them too. When the product does not exist, `source-coop product create {org}/{product}` creates it. Choose the data connection with care: you cannot change it after creation, and a read-only connection refuses every write.
 
 ### The remote
 
-The remote is the destination that `portolan push` writes to. The proxy addresses the account as the bucket and the repository as the key prefix. `portolan push` reads the destination from `PORTOLAN_REMOTE` when you give it no argument.
+The remote is the destination that `portolan push` writes to. `portolan push` reads the destination from `PORTOLAN_REMOTE` when you give it no argument.
 
 The CLI refuses to store `remote`, `profile`, `region`, and `s3_endpoint` in `.portolan/config.yaml`. That file is pushed with the catalog. Put the remote and the proxy endpoint in `.env` at the catalog root. `portolan push` excludes `.env` from the upload.
 
 ```bash
 cat > .env << 'EOF'
-PORTOLAN_REMOTE=s3://{org}/{product}/
-PORTOLAN_S3_ENDPOINT=https://data.source.coop
+PORTOLAN_REMOTE=s3://{product}/
+PORTOLAN_S3_ENDPOINT=https://data.source.coop/{org}
 EOF
 
+unset AWS_ENDPOINT_URL_S3
 portolan config list
 ```
 
 `config list` shows `remote` and `s3_endpoint` with `(from env)`. Without the endpoint, the push goes to AWS and fails with `InvalidAccessKeyId`.
+
+The `unset` line matters when your shell sets `AWS_ENDPOINT_URL_S3` for other tools. In portolan-cli 0.10.0, that variable replaces the endpoint in `.env`, although `config list` still shows the value from `.env`.
 
 ### The credentials
 
@@ -118,6 +124,8 @@ portolan-cli 0.10.0 reads `endpoint_url` from an AWS profile. With the
 `credential_process` through botocore and can refresh credentials during a
 transfer. Select the profile with `portolan push --profile source-coop`, or
 set `AWS_PROFILE=source-coop`. The environment export above also works.
+
+Keep `PORTOLAN_S3_ENDPOINT` in `.env` when you push with this profile. The profile's `endpoint_url` below has no organization, because the other tools need it that way. The value in `.env` takes precedence over it.
 
 The aws CLI, boto3, rclone, and DuckDB run `credential_process` from `~/.aws/config`. The [Source Cooperative docs](https://docs.source.coop/upload-with-the-cli) give this profile:
 
@@ -160,6 +168,8 @@ jobs:
       contents: read
       id-token: write
     env:
+      # For the aws CLI and boto3, which use s3://{org}/{product}/.
+      # A step that runs portolan push needs https://data.source.coop/{org} here.
       AWS_ENDPOINT_URL_S3: https://data.source.coop
     steps:
       # Keep the repository's checkout and dependency setup steps here.
@@ -291,8 +301,8 @@ Style files upload with `portolan push` like any other asset. For how many style
 
 AWS received the request, not the proxy. The URL in the error contains an `amazonaws.com` host.
 
-1. Check that `.env` sets `PORTOLAN_S3_ENDPOINT=https://data.source.coop`.
-2. Check that `PORTOLAN_REMOTE` takes the form `s3://{org}/{product}/`. A regional bucket such as `us-west-2.opendata.source.coop` sends the request to AWS.
+1. Check that `.env` sets `PORTOLAN_S3_ENDPOINT=https://data.source.coop/{org}`.
+2. Check that `PORTOLAN_REMOTE` takes the form `s3://{product}/`. A regional bucket such as `us-west-2.opendata.source.coop` sends the request to AWS.
 
 ### Access denied or 403 Forbidden
 
@@ -300,7 +310,7 @@ The credentials expired, or they do not cover the prefix.
 
 1. Run `source-coop creds`. When its error includes `Run 'source-coop auth login'`, run `source-coop auth login`.
 2. Run `eval "$(source-coop creds --format env)"` again in the shell you push from.
-3. Check that `PORTOLAN_REMOTE` names the organization and the repository you have write access to. `source-coop member list {org}/{product}` and `source-coop member list {org}` show your role.
+3. Check that `PORTOLAN_S3_ENDPOINT` names the organization and `PORTOLAN_REMOTE` names the product that you have write access to. `source-coop member list {org}/{product}` and `source-coop member list {org}` show your role.
 4. Contact hello@source.coop for access to a different repository.
 
 ### Push stalls at 169.254.169.254
@@ -312,14 +322,33 @@ The push found no credentials and queried the instance metadata service. The err
 
 ### Bucket not found
 
-The proxy returns `NoSuchBucket: bucket not found: {org}` when the first path segment is not an account. Check the organization slug in `PORTOLAN_REMOTE`. The remote takes the form `s3://{org}/{product}/`, not the name of an S3 bucket.
+The proxy returns `NoSuchBucket: bucket not found: {name}` when the first path segment of the request is not an organization.
+
+- When the name is your product, the request had no organization. Check that `PORTOLAN_S3_ENDPOINT` ends in `/{org}` and that `AWS_ENDPOINT_URL_S3` is not set.
+- When the name is your organization, check its spelling in `PORTOLAN_S3_ENDPOINT`.
+
+### Leftover push backups
+
+A push that used `s3://{org}/{product}/` as the remote reports `Could not delete the backup ...` and exits with an error. The first push to an empty product succeeds, because it replaces nothing. A later push fails when it uploads a new version of the data.
+
+The new data is live in spite of the error. The copies of the old files stay in the product under `.portolan/push-backup/`, where anyone can read them if the product is public. Later pushes do not remove them.
+
+1. Correct `.env` as in [the remote](#the-remote), and run `portolan push` again. It must finish without an error.
+2. Check the published catalog as in [Step 8](#step-8-push-and-probe). Delete the backups only after this check passes and while no push is running. After an interrupted push, a backup can be the only copy of an old file.
+3. List the backups, delete them, and list again. The second listing must be empty:
+
+```bash
+aws s3 ls s3://{org}/{product}/.portolan/push-backup/ --recursive --profile source-coop
+aws s3 rm s3://{org}/{product}/.portolan/push-backup/ --recursive --profile source-coop
+aws s3 ls s3://{org}/{product}/.portolan/push-backup/ --recursive --profile source-coop
+```
 
 ### Push conflict
 
 Someone else pushed since your last pull. `portolan pull` requires the remote URL as an argument:
 
 ```bash
-portolan pull s3://{org}/{product}/
+portolan pull s3://{product}/
 portolan push
 ```
 
@@ -341,8 +370,8 @@ A CORS or range finding from `rashid check --live` names a host you do not contr
 cd ~/data/phl-aerial-imagery
 portolan init --title "Philadelphia Aerial Imagery" --auto --license CC-BY-4.0
 cat > .env << 'EOF'
-PORTOLAN_REMOTE=s3://nlebovits/phl-aerial-imagery/
-PORTOLAN_S3_ENDPOINT=https://data.source.coop
+PORTOLAN_REMOTE=s3://phl-aerial-imagery/
+PORTOLAN_S3_ENDPOINT=https://data.source.coop/nlebovits
 EOF
 source-coop auth login
 portolan add . --pmtiles
