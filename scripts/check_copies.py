@@ -52,7 +52,7 @@ def read_page(path: Path, skills_dir: Path) -> Page:
             exempt |= {number, number + 1}
         for word in WORD_RE.findall(COMMENT_RE.sub(" ", line)):
             word = word.lower().strip(".:")
-            if word:
+            if any(c.isalnum() for c in word):
                 words.append((word, number))
     return Page(path, path.relative_to(skills_dir).parts[0], words, exempt)
 
