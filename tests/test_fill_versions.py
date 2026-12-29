@@ -124,3 +124,8 @@ def test_files_outside_skills(fill, tmp_path, name):
     path.write_text("ARG RASHID_VERSION=0.5.2\n")
     (tmp_path / "pins.toml").write_text('[rashid]\nversion = "0.6.1"\n')
     assert fill.main(["--check", "--root", str(tmp_path)]) == 1
+
+
+def test_keep_version_with_v_prefix(fill):
+    text = "<!-- keep-version: v0.5.2 - the old release -->\nrashid v0.5.2 behaved differently.\n"
+    assert fill.fill_text(text, fill.rules(PINS)) == (text, [])
