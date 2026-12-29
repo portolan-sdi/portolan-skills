@@ -1,0 +1,59 @@
+"""Text copied between skills is found, and an exemption needs a reason."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check_copies.py"
+TWELVE = "a mirror needs one link to the page of the original data"
+ELEVEN = "a mirror needs one link to the page of the original"
+
+
+@pytest.fixture(scope="module")
+def copies():
+    spec = importlib.util.spec_from_file_location("check_copies", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["check_copies"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def skills(tmp_path: Path, **pages: str) -> Path:
+    for name, text in pages.items():
+        path = tmp_path / "skills" / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+    return tmp_path / "skills"
+
+
+def test_twelve_shared_words_across_lines(copies, tmp_path):
+    assert len(TWELVE.split()) == 12
+    folder = skills(tmp_path, one=f"Intro.\n{TWELVE.capitalize()}, then stop.\n", two=f"Here {TWELVE.replace(' to ', chr(10) + 'to ')}. End.\n")
+    [found] = copies.find_copies(folder)
+    assert found.startswith("one/SKILL.md:2 = two/SKILL.md:1: 12 words")
+
+
+def test_eleven_shared_words_pass(copies, tmp_path):
+    folder = skills(tmp_path, one=f"First {ELEVEN} here.\n", two=f"Second {ELEVEN} there.\n")
+    assert copies.find_copies(folder) == []
+
+
+def test_copies_inside_one_skill_pass(copies, tmp_path):
+    folder = skills(tmp_path, one=TWELVE)
+    (folder / "one" / "reference.md").write_text(TWELVE)
+    assert copies.find_copies(folder) == []
+
+
+@pytest.mark.parametrize("comment,count", [("<!-- copy-ok: both need the safety warning -->", 0), ("<!-- copy-ok: yes -->", 1)])
+def test_exemption_needs_a_reason(copies, tmp_path, comment, count):
+    folder = skills(tmp_path, one=f"{comment}\n{TWELVE}\n", two=TWELVE)
+    assert len(copies.find_copies(folder)) == count
+
+
+def test_cited_ids(copies, tmp_path):
+    folder = skills(tmp_path, one="PORTO-CORE-001 PORTO-CORE-002", two="(PORTO-CORE-001)")
+    assert copies.cited_ids(folder) == {"PORTO-CORE-001": {"one", "two"}}
