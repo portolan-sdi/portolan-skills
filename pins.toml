@@ -68,6 +68,7 @@ watch = [
   "tests/test_conformance.py",
   "tests/test_links.py",
   "tests/test_setup.py",
+  "tests/test_stac_valid.py",
   "tools/publish.py",
   "tools/upload_data.py",
 ]
