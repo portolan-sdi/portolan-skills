@@ -26,7 +26,8 @@ in pins.toml:
 - pin-currency: the pins match the latest release of each upstream. This
   check reports on a pull request and blocks on the weekly cron. A failed
   lookup is a finding too, because it checks nothing. A pin with a `hold`
-  reason may lag.
+  reason may lag. A pin with a `watch` list follows a branch, so it may lag
+  until one of the watched files changes.
 
 The command checks read Markdown files. The id and path checks also read the
 scripts.
@@ -53,6 +54,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -607,9 +609,40 @@ def latest_version(client: httpx.Client, kind: str, ref: str) -> str:
         return fetch_json(client, f"https://registry.npmjs.org/{ref}/latest")["version"]
     if kind == "release":
         return fetch_json(client, f"https://api.github.com/repos/{ref}/releases/latest")["tag_name"]
-    if kind == "head":
-        return fetch_json(client, f"https://api.github.com/repos/{ref}/commits/main")["sha"][:7]
-    raise ValueError(kind)
+    raise ValueError(f"unknown source {kind}")
+
+
+GITHUB = "https://github.com/"
+
+
+def watched_changes(repo: str, pinned: str, watch: list[str]) -> tuple[str, list[str], list[str]]:
+    """Compare the watched files at the pinned commit and on `main`.
+
+    Return the newest commit, the files that changed, and the watched paths
+    that the pinned commit does not have.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+
+        def git(*args: str) -> str:
+            env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            return subprocess.run(["git", "-C", folder, *args], check=True, capture_output=True, text=True, timeout=300, env=env).stdout.strip()
+
+        # The commits and trees are enough to compare files, so fetch no contents.
+        git("clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--branch=main", GITHUB + repo, ".")
+        missing = [path for path in watch if not git("ls-tree", "--name-only", pinned, "--", path)]
+        changed = git("diff", "--no-renames", "--name-only", pinned, "main", "--", *watch).splitlines()
+        return git("rev-parse", "--short=7", "main"), changed, missing
+
+
+# What a lookup can raise: no answer, an answer that is not JSON or YAML, an
+# answer with another shape, or a git command that fails.
+LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, subprocess.SubprocessError, OSError)
+
+
+def error_text(exc: Exception) -> str:
+    """Return one line about an error. Some errors have an empty message."""
+    text = getattr(exc, "stderr", None) or str(exc)
+    return next(iter(text.strip().splitlines()), type(exc).__name__)
 
 
 def check_pins(pins: dict, client: httpx.Client, blocking: bool) -> tuple[list[Finding], list[str]]:
@@ -621,18 +654,31 @@ def check_pins(pins: dict, client: httpx.Client, blocking: bool) -> tuple[list[F
             continue
         kind, ref = source.split(":", 1)
         pinned = entry.get("version") or entry.get("tag") or entry["sha"]
+
+        def report(message: str, name: str = name) -> None:
+            findings.append(Finding(Path("pins.toml"), 1, "pin-currency", f"{name}: {message}", blocking))
+
         try:
-            latest = latest_version(client, kind, ref)
-        except (httpx.HTTPError, KeyError) as exc:
-            reason = str(exc).splitlines()[0]
+            if kind == "watch":
+                latest, changed, missing = watched_changes(ref, pinned, entry["watch"])
+            else:
+                latest = latest_version(client, kind, ref)
+        except LOOKUP_ERRORS as exc:
             rows.append(f"| {name} | {pinned} | lookup failed |")
-            findings.append(Finding(Path("pins.toml"), 1, "pin-currency", f"{name}: lookup failed ({reason})", blocking))
+            report(f"lookup failed ({error_text(exc)})")
+            continue
+        if kind == "watch":
+            for path in missing:
+                report(f"{path} does not exist at the pinned commit, so nothing watches it")
+            if changed:
+                report(f"watched files changed since the pin: {', '.join(changed)}. See https://github.com/{ref}/compare/{pinned}...{latest}")
+            rows.append(f"| {name} | {pinned} | {latest}{'' if changed or latest == pinned else ' (watched files unchanged)'} |")
             continue
         lag = latest.removeprefix("v") != pinned.removeprefix("v")
         held = lag and bool(entry.get("hold"))
         rows.append(f"| {name} | {pinned} | {latest}{' (held)' if held else ''} |")
         if lag and not held:
-            findings.append(Finding(Path("pins.toml"), 1, "pin-currency", f"{name} pinned {pinned}, latest {latest}", blocking))
+            report(f"pinned {pinned}, latest {latest}")
     return findings, rows
 
 
@@ -731,8 +777,8 @@ def run(root: Path, offline: bool, mode: str) -> int:
                 page = functools.cache(lambda ref, path: spec_page(client, ref, path))
                 for skill in [*pages, *scripts]:
                     findings.extend(check_spec_links(skill, tree, page))
-        except httpx.HTTPError as exc:
-            findings.append(Finding(Path("pins.toml"), 1, "spec-fetch", str(exc).splitlines()[0]))
+        except LOOKUP_ERRORS as exc:
+            findings.append(Finding(Path("pins.toml"), 1, "spec-fetch", error_text(exc)))
         if not offline:
             pin_findings, pin_rows = check_pins(pins, client, blocking=(mode == "cron"))
             findings.extend(pin_findings)

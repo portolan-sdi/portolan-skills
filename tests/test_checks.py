@@ -1,7 +1,9 @@
 """Each check against a fake Click tree and fixture ids. No network."""
 
+import subprocess
 from pathlib import Path
 
+import click
 import pytest
 
 P = Path("skills/x/SKILL.md")
@@ -135,12 +137,21 @@ def test_pin_currency_ignores_a_leading_v(drift, monkeypatch):
     assert currency(drift, monkeypatch, lambda *a: "v1.2.3", {"version": "1.2.3", "source": "release:a/b"})[0] == []
 
 
-def test_pin_currency_failed_lookup_is_a_finding(drift, monkeypatch):
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (lambda d: d.httpx.ConnectError("no route"), "no route"),
+        (lambda d: d.httpx.ReadTimeout(""), "ReadTimeout"),
+        (lambda d: d.json.JSONDecodeError("Expecting value", "<html>", 0), "Expecting value: line 1 column 1 (char 0)"),
+        (lambda d: d.subprocess.CalledProcessError(128, ["git", "clone"], stderr="fatal: not found\n"), "fatal: not found"),
+    ],
+)
+def test_pin_currency_failed_lookup_is_a_finding(drift, monkeypatch, error, reason):
     def fail(*args):
-        raise drift.httpx.ConnectError("no route")
+        raise error(drift)
 
     findings, row = currency(drift, monkeypatch, fail, {"version": "1.0.0", "source": "pypi:tool"})
-    assert [f.message for f in findings] == ["tool: lookup failed (no route)"]
+    assert [f.message for f in findings] == [f"tool: lookup failed ({reason})"]
     assert row == "| tool | 1.0.0 | lookup failed |"
 
 
@@ -150,6 +161,90 @@ def test_pin_currency_hold_and_no_source(drift, monkeypatch):
     assert findings == []
     assert row == "| tool | 2.0.0 | 2.0.1 (held) |"
     assert drift.check_pins({"node": {"version": "24.0.0"}}, client=None, blocking=True)[0] == []
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def upstream(tmp_path):
+    """A repository with one commit. `commit(path)` adds another."""
+    repo = tmp_path / "upstream"
+    (repo / "docs").mkdir(parents=True)
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+
+    def commit(path):
+        (repo / path).write_text(f"{(repo / path).exists()} {path}")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", path)
+        return subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=7", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    commit("docs/guide.md")
+    return repo, commit
+
+
+def watched(drift, monkeypatch, repo, sha, watch):
+    monkeypatch.setattr(drift, "GITHUB", "file://")
+    entry = {"sha": sha, "source": f"watch:{repo}", "watch": watch}
+    findings, rows = drift.check_pins({"tool": entry}, client=None, blocking=True)
+    return [f.message for f in findings], rows[-1]
+
+
+def test_a_commit_outside_the_watched_files_is_no_finding(drift, monkeypatch, upstream):
+    repo, commit = upstream
+    pinned = commit("README.md")
+    latest = commit("exports.json")
+    messages, row = watched(drift, monkeypatch, repo, pinned, ["README.md", "docs"])
+    assert messages == []
+    assert row == f"| tool | {pinned} | {latest} (watched files unchanged) |"
+
+
+def test_a_change_to_a_watched_file_is_a_finding(drift, monkeypatch, upstream):
+    repo, commit = upstream
+    pinned = commit("README.md")
+    commit("docs/guide.md")
+    latest = commit("exports.json")
+    [message], _ = watched(drift, monkeypatch, repo, pinned, ["README.md", "docs"])
+    assert message.startswith("tool: watched files changed since the pin: docs/guide.md. ")
+    assert message.endswith(f"/compare/{pinned}...{latest}")
+
+
+def test_a_watched_path_that_does_not_exist_is_a_finding(drift, monkeypatch, upstream):
+    repo, commit = upstream
+    [message], _ = watched(drift, monkeypatch, repo, commit("README.md"), ["README.md", "gone.md"])
+    assert message == "tool: gone.md does not exist at the pinned commit, so nothing watches it"
+
+
+def online_run(drift, monkeypatch, capsys, tmp_path, text, tree=lambda client, ref: sorted(SPEC_TREE)):
+    """Run the whole check on one page, with the network replaced."""
+    page = tmp_path / "skills" / "x" / "SKILL.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(text)
+    (tmp_path / "pins.toml").write_text('[portolan-cli]\nversion = "0.8.0"\n[rashid]\nversion = "0.1.8"\n[portolan-spec]\ntag = "v0.2.0"\n')
+    monkeypatch.setattr(drift, "load_click_root", lambda spec: click.Group("root"))
+    monkeypatch.setattr(drift, "load_ptl_ids", lambda: set())
+    monkeypatch.setattr(drift, "spec_manifest_ids", lambda client, tag: [])
+    monkeypatch.setattr(drift, "spec_tree_paths", tree)
+    monkeypatch.setattr(drift, "spec_page", lambda client, ref, path: SPEC_PAGE)
+    code = drift.run(tmp_path, offline=False, mode="pr")
+    return code, capsys.readouterr().out
+
+
+def test_run_checks_links(drift, monkeypatch, capsys, tmp_path):
+    code, out = online_run(drift, monkeypatch, capsys, tmp_path, f"[a]({BLOB}/portolan/gone.md) [b](gone.md)\n")
+    assert code == 1
+    assert "skills/x/SKILL.md:1: spec-link specs/portolan/gone.md is not on main" in out
+    assert "skills/x/SKILL.md:1: local-link gone.md does not exist" in out
+
+
+def test_run_reports_a_failed_spec_fetch(drift, monkeypatch, capsys, tmp_path):
+    def fail(client, ref):
+        raise drift.httpx.ReadTimeout("")
+
+    code, out = online_run(drift, monkeypatch, capsys, tmp_path, "text\n", tree=fail)
+    assert code == 1
+    assert "pins.toml:1: spec-fetch ReadTimeout" in out
 
 
 def test_end_to_end_fixture(drift, fixtures, fake_cli, monkeypatch):

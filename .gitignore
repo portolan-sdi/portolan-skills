@@ -10,6 +10,7 @@ __pycache__/
 .claude/hillclimb/**/progress.txt
 evals/*/cases/*/frozen/
 evals/*/dist/
+evals/results/
 .claude/hillclimb/**/*-run*/
 .claude/hillclimb/**/ref/
 evals/*/cases/NOTICE.md
