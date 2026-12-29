@@ -71,8 +71,6 @@ claude plugin marketplace update portolan-skills
 claude plugin update portolan@portolan-skills
 ```
 
-The second command only compares against the copy that the first command fetches, so run both.
-
 See [Claude Code plugin installation](https://code.claude.com/docs/en/discover-plugins) for installation scopes and updates.
 
 ### Claude web and desktop apps
