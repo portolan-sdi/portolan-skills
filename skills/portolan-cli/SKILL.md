@@ -16,7 +16,10 @@ This skill tracks the PyPI release named in `pins.toml`. Run `portolan <command>
 ```bash
 uv tool install portolan-cli
 portolan --version
+uv run "$SKILL/scripts/preflight.py"
 ```
+
+The last command compares every tool that the skills use with the version that they describe. It changes nothing. `SKILL` is the directory of this skill.
 
 ## Files the CLI writes
 
@@ -72,9 +75,13 @@ Facts that trip agents:
 - `sync` requires `-c`. It runs on one collection, never catalog-wide.
 - `check` reads remote assets over range requests in its data pass. Pass `--data-scope local` to read only assets inside the tree, or `--no-data` to skip the pass.
 - `check --fix` removes `portolan:datetime_provisional` from items. The item then has no provisional marker.
-- `add` takes `--pmtiles`, `--force-pmtiles`, `--thumbnails`, `--force-thumbnails`, `--stac-geoparquet`, `--item-id`, `--datetime`, `--reconvert`, and `--force`. `--force-pmtiles` implies `--pmtiles`.
-- `push --workers` is the parallelism across collections. `--concurrency` is the upload parallelism within one, default 8. Neither has a cap.
-- The root group takes `--format json`. Most subcommands take `--json`. `partition` accepts no JSON flag.
+- `--force-pmtiles` implies `--pmtiles`.
+- Files must sit in the folder of a collection. `add` skips files at the root of the catalog.
+- `portolan --format json <command>` gives JSON for a script. `partition` accepts no JSON flag.
+- `metadata validate` requires only `contact.name`, `contact.email`, and `license`. The specification requires more, so a pass does not mean that the metadata is complete.
+- `readme` writes the READMEs from `.portolan/metadata.yaml` and replaces what you typed into them. Edit the YAML file and run it again. `AGENTS.md` is different. The CLI writes a stub once, and you write the content.
+- A default date for items goes under `defaults.temporal` in `.portolan/metadata.yaml`. There is no `temporal_extent` key.
+- Some fields come from neither the data nor `metadata.yaml`, such as a `canonical` link. Write them into `collection.json` after `add`. In a test with portolan-cli 0.10.0, a later `add --force` kept a link, an asset, and a field that were added by hand. For many collections, use a script that can run after every `add`, as [portolan-migrate](../portolan-migrate/SKILL.md#apply-what-add-cannot-derive) describes.
 - `check` uses the rashid that portolan-cli installs, which can be another version than your standalone rashid. Use standalone `rashid check` for a published URL. Where the two disagree, the spec decides, and the disagreement is a bug to report.
 - `add` fails on a CRS that it cannot read or transform to WGS84. portolan-cli 0.9.0 published the untransformed bbox instead. Fix or assign the source CRS, then add again. <!-- keep-version: 0.9.0 - an older release behaved differently -->
 
@@ -96,14 +103,11 @@ Update one collection end to end:
 portolan sync s3://mybucket/my-catalog -c demographics --fix
 ```
 
-Read the JSON envelope when a script runs the CLI:
+## Where to push
 
-```bash
-portolan --format json check
-portolan scan . --json
-```
+For Source Cooperative, follow the [`sourcecoop`](../sourcecoop/SKILL.md) skill, because its addresses differ from those of a normal bucket. For your own bucket, such as Cloudflare R2, read [other-hosts.md](reference/other-hosts.md).
 
-The envelope is `{"success": true, "command": "...", "data": {...}, "errors": []}`.
+In portolan-cli 0.10.0, the variable `AWS_ENDPOINT_URL_S3` replaces the endpoint in `PORTOLAN_S3_ENDPOINT`, and `portolan config list` does not show that. Unset it before a push to another host.
 
 ## Troubleshooting
 

@@ -139,9 +139,10 @@ COLUMN_DESCRIPTIONS = {
         "state and this catalog therefore does not claim.>"
     ),
     "bbox": (
-        "GeoParquet 1.1 covering column. Filter on bbox.xmin/ymin/xmax/ymax "
-        "before touching geometry. It is what makes a spatial query skip row "
-        "groups."
+        "The box around each feature. To find the features that overlap a "
+        "window, use bbox.xmin <= east AND bbox.xmax >= west AND "
+        "bbox.ymin <= north AND bbox.ymax >= south, and then test the "
+        "geometry. The box lets a query skip row groups."
     ),
 }
 

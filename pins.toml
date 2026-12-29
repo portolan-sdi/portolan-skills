@@ -73,7 +73,7 @@ watch = [
 ]
 
 [portolan-registry]
-sha = "c3bdcbd"
+sha = "9db5038"
 source = "watch:portolan-sdi/portolan-registry"
 watch = [
   "README.md",
