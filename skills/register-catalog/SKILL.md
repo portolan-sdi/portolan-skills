@@ -13,7 +13,9 @@ Ask for required information that the user has not given. Never guess an email a
 
 ## Register a catalog
 
-Use the submission method that the user prefers.
+Grade the catalog first with the [`catalog-grader`](../catalog-grader/SKILL.md) skill and its `--registry-submission` option. The registry accepts a grade of B or better, and it is quicker to fix the findings before the review.
+
+Then use the submission method that the user prefers.
 
 If the catalog replaces one that is already listed, decide first whether it keeps its id. A catalog that only moves to another address keeps its id and gets a new URL. A catalog with a different scope or publisher gets its own id, and the old entry is deprecated.
 
