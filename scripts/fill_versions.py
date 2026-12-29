@@ -7,8 +7,18 @@
     uv run scripts/fill_versions.py           rewrite the files in place
     uv run scripts/fill_versions.py --check   change nothing, exit 1 on a mismatch
 
-A version counts when it follows a tool name, as in `rashid 0.5.2` or
-`chiitiler@2.1.1`, or when it has one of the forms in `rules`.
+The script recognizes these forms and no others. A version in any other form
+stays as you wrote it, and nothing reports that it is old:
+
+    rashid 0.5.2, rashid v0.5.2, rashid==0.5.2, chiitiler@2.1.1
+    RASHID_VERSION=0.5.2, ${RASHID_VERSION:-0.5.2}
+    rashid>=0.5.2,<0.6.0, rashid `>=0.5.2,<0.6.0`
+    MIN_VERSION = (0, 5, 2) and MAX_VERSION, on a line that names rashid
+    Portolan v0.3.0, Portolan spec v0.3.0, Portolan specification v0.3.0
+    portolan/v0.3.0/schema, portolan-spec/blob/v0.3.0/, portolan-spec/v0.3.0/
+    portolan-browser/blob/8b05bc9/
+
+Write all three parts of a version. The tool names are in `NAMES`.
 
 A version that is history stays as written when a comment on the same line, or
 on the line before it, names it and gives a reason:
@@ -51,7 +61,11 @@ def pin_value(entry: dict) -> str:
 
 
 def rules(pins: dict) -> list[tuple[re.Pattern[str], str]]:
-    """Return (pattern, value) pairs. Group 1 of a pattern is the version."""
+    """Return (pattern, value) pairs. Group 1 of a pattern is the version.
+
+    A missed version is better than a wrong change, so each pattern needs the
+    name of the tool.
+    """
     out: list[tuple[re.Pattern[str], str]] = []
     for pin, name in NAMES.items():
         if pin not in pins:
@@ -59,19 +73,20 @@ def rules(pins: dict) -> list[tuple[re.Pattern[str], str]]:
         value = pin_value(pins[pin]).removeprefix("v")
         out.append((re.compile(rf"(?i)(?<![\w/-]){name}`?(?:==|@| v?)(\d+\.\d+\.\d+)(?![\w.]*\d)"), value))
         constant = pin.removesuffix("-cli").replace("-", "_").upper()
-        out.append((re.compile(rf"\b{constant}_VERSION=[\"']?(?:\$\{{{constant}_VERSION:-)?(\d+\.\d+\.\d+)"), value))
+        out.append((re.compile(rf"\b{constant}_VERSION(?:=[\"']?|:-)(\d+\.\d+\.\d+)"), value))
     if "rashid" in pins:
         low = pin_value(pins["rashid"])
         major, minor, _ = low.split(".")
         high = f"{major}.{int(minor) + 1}.0"
-        out.append((re.compile(r"(?:rashid|`)>=(\d+\.\d+\.\d+,<\d+\.\d+\.\d+)"), f"{low},<{high}"))
+        out.append((re.compile(r"rashid(?: ?`)?>=(\d+\.\d+\.\d+,<\d+\.\d+\.\d+)"), f"{low},<{high}"))
         for constant, version in (("MIN", low), ("MAX", high)):
             out.append((re.compile(rf"{constant}_VERSION = \((\d+, \d+, \d+)\)"), version.replace(".", ", ")))
     if "portolan-spec" in pins:
         tag = pin_value(pins["portolan-spec"])
-        out.append((re.compile(r"portolan/(v\d+\.\d+\.\d+)/schema"), tag))
-        # A bare `v0.3.0` is a spec version. A tool version follows the tool's name.
-        out.append((re.compile(r"(?<![\w/.@-])(v\d+\.\d+\.\d+)\b"), tag))
+        version = r"(v\d+\.\d+\.\d+)"
+        out.append((re.compile(rf"portolan/{version}/schema"), tag))
+        out.append((re.compile(rf"portolan-spec/(?:blob/|tree/)?{version}/"), tag))
+        out.append((re.compile(rf"\bPortolan (?:spec |specification )?{version}\b"), tag))
     if "portolan-browser" in pins:
         out.append((re.compile(r"portolan-browser/blob/([0-9a-f]{7,40})/"), pin_value(pins["portolan-browser"])))
     return out
@@ -97,6 +112,9 @@ def fill_text(text: str, table: list[tuple[re.Pattern[str], str]]) -> tuple[str,
         kept = kept_versions(lines, index)
         line = original
         for pattern, value in table:
+            # MIN_VERSION and MAX_VERSION do not say which tool they are for.
+            if pattern.pattern.startswith(("MIN_", "MAX_")) and "rashid" not in line:
+                continue
 
             def replace(match: re.Match[str], value: str = value) -> str:
                 old = match.group(1)
@@ -124,13 +142,13 @@ def main(argv: list[str] | None = None) -> int:
     table = rules(tomllib.loads((args.root / "pins.toml").read_text()))
     total = 0
     for path in target_files(args.root):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")
         filled, changes = fill_text(text, table)
         for line, old, new in changes:
             print(f"{path.relative_to(args.root)}:{line}: {old} -> {new}")
         total += len(changes)
         if changes and not args.check:
-            path.write_text(filled, encoding="utf-8")
+            path.write_bytes(filled.encode("utf-8"))
     if args.check and total:
         print(f"fill_versions: {total} versions differ from pins.toml.")
         print("Run `uv run scripts/fill_versions.py`, or keep a historical version with a keep-version comment.")

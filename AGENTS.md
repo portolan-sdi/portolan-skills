@@ -38,13 +38,13 @@ uv run scripts/check_drift.py
 uv run scripts/check_copies.py
 ```
 
-- `fill_versions.py` writes the versions from `pins.toml` into the skills.
+- `fill_versions.py` writes the versions from `pins.toml` into the skills. Its docstring lists the forms that it recognizes. A version in any other form goes stale without a warning.
 - `check_drift.py` checks commands, rule ids, and links against those versions.
 - `check_copies.py` finds text that two skills share word for word.
 
 The docstring of each script lists what it checks and how to exempt a line. An exemption needs a reason.
 
-Pre-commit runs all three, and `check_drift.py` runs there with `--offline`. The `Drift` workflow runs them on a pull request and once a week. The weekly run fails when a pin lags its upstream, and it keeps one tracking issue open.
+Pre-commit runs all three, and `check_drift.py` runs there with `--offline`. The `Drift` workflow runs them on a pull request and once a week. The weekly run fails when a pin lags its upstream, and it opens one tracking issue. The next clean run closes the issue. Three upstreams have no releases, so for them the run reports only a change to a file in their `watch` list in `pins.toml`.
 
 Each `SKILL.md` has `<!-- drift: depends-on: ... -->` on line 6. That comment lists the upstreams the skill states facts about. There is no `last-verified` date. `git log pins.toml` records when a pin last moved.
 
@@ -58,4 +58,4 @@ New text must prevent a mistake. Name that mistake in the pull request. If you c
 
 When a skill is too long, delete text that no longer helps, or move a whole section to a reference file. Never shorten a skill by compressing its sentences. Write full, plain sentences.
 
-Do not type an upstream version by hand. `fill_versions.py` fills it from `pins.toml`.
+Write an upstream version only in a form that `fill_versions.py` recognizes. Otherwise leave the number out.

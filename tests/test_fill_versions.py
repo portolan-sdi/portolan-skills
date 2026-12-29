@@ -35,16 +35,21 @@ def fill():
         ("portolan-cli 0.10.0 reads it", "portolan-cli 0.11.0 reads it"),
         ("uvx --from portolan-cli==0.10.0 portolan", "uvx --from portolan-cli==0.11.0 portolan"),
         ("'rashid>=0.5.2,<0.6.0'", "'rashid>=0.6.1,<0.7.0'"),
-        ("rashid 0.5.2 (`>=0.5.2,<0.6.0`)", "rashid 0.6.1 (`>=0.6.1,<0.7.0`)"),
-        ("MIN_VERSION = (0, 5, 2)`, `MAX_VERSION = (0, 6, 0)", "MIN_VERSION = (0, 6, 1)`, `MAX_VERSION = (0, 7, 0)"),
+        ("rashid `>=0.5.2,<0.6.0` on PATH", "rashid `>=0.6.1,<0.7.0` on PATH"),
+        ("rashid: MIN_VERSION = (0, 5, 2)`, `MAX_VERSION = (0, 6, 0)", "rashid: MIN_VERSION = (0, 6, 1)`, `MAX_VERSION = (0, 7, 0)"),
+        ("rashid v0.5.2 checks it", "rashid v0.6.1 checks it"),
         ("source-coop 0.4.1", "source-coop 0.5.0"),
         ('# dependencies = ["duckdb==1.5.5"]', '# dependencies = ["duckdb==2.0.0"]'),
         ("npx chiitiler@2.1.1", "npx chiitiler@2.2.0"),
         ('CHIITILER_VERSION="${CHIITILER_VERSION:-2.1.1}"', 'CHIITILER_VERSION="${CHIITILER_VERSION:-2.2.0}"'),
         ("ARG RASHID_VERSION=0.5.2", "ARG RASHID_VERSION=0.6.1"),
         ("Node.js 24.12.0 or newer", "Node.js 24.22.1 or newer"),
-        ("portolan/v0.3.0/schema.json for v0.3.0.", "portolan/v0.4.0/schema.json for v0.4.0."),
+        ('VERSION="${CHIITILER_VERSION:-2.1.1}"', 'VERSION="${CHIITILER_VERSION:-2.2.0}"'),
+        ("schemas.portolan-sdi.org/portolan/v0.3.0/schema.json", "schemas.portolan-sdi.org/portolan/v0.4.0/schema.json"),
         ("against Portolan v0.3.0", "against Portolan v0.4.0"),
+        ("the Portolan specification v0.3.0", "the Portolan specification v0.4.0"),
+        ("portolan-spec/blob/v0.3.0/specs/portolan/core.md", "portolan-spec/blob/v0.4.0/specs/portolan/core.md"),
+        ("githubusercontent.com/portolan-sdi/portolan-spec/v0.3.0/specs", "githubusercontent.com/portolan-sdi/portolan-spec/v0.4.0/specs"),
         ("portolan-browser/blob/8b05bc9/config.js", "portolan-browser/blob/abcdef1/config.js"),
     ],
 )
@@ -63,6 +68,12 @@ def test_filled(fill, before, after):
         "built with portolan 1.0.0a0",
         "a GeoParquet 1.1.0 file",
         "Node.js 20 or later",
+        "STAC v1.1.0",
+        "uses: actions/checkout@abc # v7.0.1",
+        "https://api.example/file?ref=v1.2.3",
+        "the release v0.3.0 of another tool",
+        "requires pandas `>=2.0.0,<3.0.0`",
+        "MIN_VERSION = (0, 5, 2)",
         "geopandas>=1.0.0,<2.0.0",
     ],
 )
@@ -77,8 +88,9 @@ def test_keep_version_covers_only_what_it_names(fill):
     assert changes == [(2, "0.10.0", "0.11.0"), (3, "0.9.0", "0.11.0")]
 
 
-def test_keep_version_needs_a_reason(fill):
-    text = "portolan-cli 0.9.0 <!-- keep-version: 0.9.0 -->"
+@pytest.mark.parametrize("comment", ["keep-version: 0.9.0", "keep-version: 0.9.0 - old"])
+def test_keep_version_needs_a_reason(fill, comment):
+    text = f"portolan-cli 0.9.0 <!-- {comment} -->"
     assert fill.fill_text(text, fill.rules(PINS))[1] == [(1, "0.9.0", "0.11.0")]
 
 
@@ -94,3 +106,21 @@ def test_check_reports_and_does_not_write(fill, tmp_path, capsys):
     assert fill.main(args) == 0
     assert page.read_text() == "rashid 0.6.1\n"
     assert fill.main(["--check", *args]) == 0
+
+
+def test_line_endings_stay(fill, tmp_path):
+    page = tmp_path / "skills" / "x" / "SKILL.md"
+    page.parent.mkdir(parents=True)
+    page.write_bytes(b"rashid 0.5.2\r\nsecond\r\n")
+    (tmp_path / "pins.toml").write_text('[rashid]\nversion = "0.6.1"\n')
+    assert fill.main(["--root", str(tmp_path)]) == 0
+    assert page.read_bytes() == b"rashid 0.6.1\r\nsecond\r\n"
+
+
+@pytest.mark.parametrize("name", ["README.md", "evals/catalog-grader/freeze/Dockerfile"])
+def test_files_outside_skills(fill, tmp_path, name):
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("ARG RASHID_VERSION=0.5.2\n")
+    (tmp_path / "pins.toml").write_text('[rashid]\nversion = "0.6.1"\n')
+    assert fill.main(["--check", "--root", str(tmp_path)]) == 1
