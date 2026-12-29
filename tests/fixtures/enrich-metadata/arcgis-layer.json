@@ -1,0 +1,19 @@
+{
+  "currentVersion": 11.3,
+  "id": 0,
+  "name": "Water Mains",
+  "type": "Feature Layer",
+  "typeIdField": "SUBTYPE",
+  "types": [
+    {"id": 1, "name": "Main", "domains": {"STATUS": {"type": "codedValue", "name": "MainStatus", "codedValues": [{"name": "In service", "code": "A"}]}}},
+    {"id": 2, "name": "Lateral", "domains": {"STATUS": {"type": "inherited"}}}
+  ],
+  "fields": [
+    {"name": "OBJECTID", "type": "esriFieldTypeOID", "alias": "OBJECTID", "domain": null},
+    {"name": "MATERIAL", "type": "esriFieldTypeInteger", "alias": "Pipe material", "domain": {"type": "codedValue", "name": "Material", "codedValues": [{"name": "Ductile iron", "code": 101}, {"name": "PVC", "code": 109}]}},
+    {"name": "DIAM_IN", "type": "esriFieldTypeDouble", "alias": "DIAM_IN", "description": "{\"value\":\"Nominal inside diameter, inches\",\"fieldValueType\":\"\"}", "domain": {"type": "range", "name": "Diameter", "range": [1, 96]}},
+    {"name": "SUBTYPE", "type": "esriFieldTypeSmallInteger", "alias": "Subtype", "domain": null},
+    {"name": "STATUS", "type": "esriFieldTypeString", "alias": "STATUS", "domain": null},
+    {"name": "ZN_CD", "type": "esriFieldTypeString", "alias": "ZN_CD", "domain": null}
+  ]
+}
