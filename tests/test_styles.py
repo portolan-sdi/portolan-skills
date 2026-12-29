@@ -157,6 +157,20 @@ def test_circles_on_their_own_source_layer_are_free(tmp_path):
     assert run(a, s).rows == []
 
 
+def test_the_link_lists_the_layers_of_the_default_style(tmp_path, monkeypatch, capsys):
+    (tmp_path / "styles").mkdir()
+    pmtiles(tmp_path / "a.pmtiles", {"a": FIELDS, "cells": {}})
+    (tmp_path / "styles" / "s.json").write_text(json.dumps(
+        style(GOOD, {"type": "fill", "source-layer": "cells", "paint": {"fill-color": "#123456"}})))
+    monkeypatch.setattr(sys, "argv", ["lint_style.py", str(tmp_path), "--offline"])
+    for listed, warnings in ((["a"], 1), (["a", "cells"], 0)):
+        (tmp_path / "collection.json").write_text(json.dumps({
+            "assets": {"s": {"href": "./styles/s.json", "roles": ["style", "default"]}},
+            "links": [{"rel": "pmtiles", "href": "./a.pmtiles", "pmtiles:layers": listed}]}))
+        assert ls.main() == 0
+        assert "%d warnings" % warnings in capsys.readouterr().out
+
+
 def test_unhosted_font(archive, monkeypatch):
     monkeypatch.setattr(ls, "font_digest", lambda f: "own" if f.startswith("Nunito") else "noto")
     label = {"type": "symbol", "layout": {"text-field": ["get", "kind"], "text-font": ["Comic Sans Regular"]}}

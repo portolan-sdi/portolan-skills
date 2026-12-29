@@ -398,10 +398,11 @@ def main():
 
         link = next((l for l in coll.get("links", []) if l.get("rel") == "pmtiles"), None)
         linked = local(link["href"]) if link else None
+        there, listed = {}, link.get("pmtiles:layers", []) if link else []
         if linked and os.path.exists(linked):
             try:
                 there = read_archive(linked)["layers"]
-                for name in link.get("pmtiles:layers", []):
+                for name in listed:
                     if there and name not in there:
                         show("ERROR", "collection.json", "pmtiles:layers", "%s is not in the archive, which has %s"
                              % (name, ", ".join(there)))
@@ -418,6 +419,11 @@ def main():
             except (OSError, ValueError) as e:
                 show("ERROR", asset["href"], key, str(e))
                 continue
+            # `portolan add` lists only the first layer of an archive, each time it runs.
+            drawn = {l.get("source-layer") for l in style.get("layers", [])}
+            for name in there if "default" in asset["roles"] else ():
+                if name in drawn and name not in listed:
+                    show("WARN", "collection.json", "pmtiles:layers", "the default style draws %s, and the list does not have it" % name)
             report = lint(style, path, linked, a.fix, a.offline)
             for level, where, text in report.rows:
                 show(level, os.path.relpath(path, d), where, text)

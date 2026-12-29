@@ -45,7 +45,9 @@ tylertoo pyramid addresses.pmtiles \
     --report bands.json
 ```
 
-The result has a `cells` layer with a `point_count` column, and an `addresses` layer. The metadata of the archive holds the zoom range of each layer, and `bands.json` holds the same for your records. List both layers in `pmtiles:layers`. In the style, color the cells with a `step` on `point_count`, and write one layer for each band.
+The result has a `cells` layer with a `point_count` column, and an `addresses` layer. The metadata of the archive holds the zoom range of each layer, and `bands.json` holds the same for your records. In the style, color the cells with a `step` on `point_count`, and write one layer for each band.
+
+List both layers in `pmtiles:layers` of the `rel: pmtiles` link. `portolan add` puts only the first layer of an archive in that list, and it does so each time it runs. Restore the list after each `add`. `lint_style.py` warns when a layer of the default style is not in it.
 
 ### Choose the summary
 

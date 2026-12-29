@@ -15,7 +15,9 @@ The scripts are in `scripts/` beside this file. In the commands below, `SKILL` i
 
 ## Find the publisher's cartography first
 
-The publisher chose colors that its users know. Look for them in the catalog, in the source files, and on the server, before you design your own. A WMS answers a `GetStyles` request with its SLD files.
+The publisher chose colors that its users know. Before you design your own, look for SLD files, style JSON, and legends in the catalog and in the source files. A tile server often publishes its style beside its tiles, and a WMS answers a `GetStyles` request with its SLD files.
+
+Those files are evidence for your colors. They are not Portolan styles, so do not give them the `style` role. Give that role only to a MapLibre style that draws the tiles of this collection.
 
 portolan-cli converts an SLD whose rules test for one value. It skips a rule that tests for a range, and it does not warn. A rule that combines a value and a range converts to the value alone, which is wrong. Convert those files with this script, and give it the name of the layer in the tiles:
 
@@ -41,6 +43,7 @@ The second command also counts the rows in each class. It exits with 1 when a cl
 
 Use the numbers to choose:
 
+- **Find out what the codes of a column mean** before you show them. A legend with codes that nobody can read says nothing.
 - **Skip a column that says nothing.** One value on almost every row, or a value on few rows, gives a flat map. A column with a different value on every row is an identifier.
 - **Give a category column a `match` with 12 branches at most.** Rank the categories by rows, or by area when the features are polygons of different sizes. The fallback color takes the rest. Say in the style description what the fallback holds.
 - **Take the breaks of a number column from its quantiles, and round them** to values that a reader can remember. Equal steps put most features in one class when the data has a long tail.
@@ -49,9 +52,11 @@ Use the numbers to choose:
 
 ## Write the style
 
-Publish one style for each different reading of the data, and no more. Name each style in the language of the reader. Use different palettes for sibling collections, because a row of cards in one pale blue looks like one dataset.
+Publish one style for each different reading of the data, and no more. A style with one color for all features adds nothing to the bounding box. Name each style in the language of the reader. Use different palettes for sibling collections, because a row of cards in one pale blue looks like one dataset.
 
 Set `source-layer` to a name in the `pmtiles:layers` of the collection. Declare `minzoom` and `maxzoom` on the source only with the values in the header of the archive. `lint_style.py` checks both.
+
+Save each style in the `styles/` directory of the collection. When an archive with the name of the GeoParquet file is beside it, `portolan add` registers every style there, and writes the `rel: pmtiles` link. In a collection with no such archive, add the assets and the link by hand. When there are several styles, exactly one is the default (PORTO-CORE-070). `portolan add` chooses `default.json`, or else the first name in the alphabet. To choose another one, move the `default` role in `collection.json`, and later runs keep it.
 
 ### Give missing values their own layer
 
@@ -139,7 +144,7 @@ This layer gives a legend with two entries:
 - **Do not put the classes in the outline of a colored fill.** When a `fill` or `circle` layer with a color draws the same source layer, the browser takes the line for an outline and ignores its colors. Put the `match` on the fill, or remove the color of the fill.
 - **Do not give each class its own layer.** The legend then shows only the first color. Use one layer with a `match`.
 - **Give every style a `name`.** When no layer has a `match` or a `step`, the first layer with one plain color gives a legend of one entry. The name of the style is its label. Without a name, the reader sees a layer id.
-- **Every branch must exist in the data.** A legend with ten categories over a map in one color is the most common defect in a new catalog. This command counts the rows of every branch and class, and exits with 1 when a label matches none. It also lists the common values that have no branch:
+- **Every branch must exist in the data.** A legend with ten categories over a map in one color is the most common defect in a new catalog. This command counts the rows of every branch and class, and exits with 1 when a label matches none. It also lists the common values that have no branch. Give a branch to each of those that a reader needs, because the map hides them in the fallback color:
 
 ```bash
 uv run "$SKILL/scripts/style_stats.py" parcels/parcels.parquet --style parcels/styles/default.json
@@ -242,7 +247,7 @@ It finds source URLs and layers that do not exist, wrong zoom ranges, columns th
 Then look at the map. The script cannot see a bad palette:
 
 1. Open the collection in portolan-browser at the full extent. It must show data, and not a faint tint.
-2. Compare the legend with the map. Each color in the legend is on the map, and the colors on the map are in the legend.
+2. Compare the legend with the map. Run `style_stats.py --style` again if the data or the style changed. Each color in the legend is on the map, and the colors on the map are in the legend.
 3. Zoom in on a polygon or line collection. No dots sit on the outlines.
 4. Zoom out to the first view, and read [Look at the first view](reference/tiles.md#look-at-the-first-view) when features are missing or the map is slow.
 
