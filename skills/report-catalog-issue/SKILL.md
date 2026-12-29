@@ -18,6 +18,8 @@ This skill files that report as a catalog feedback issue on [portolan-registry](
 
 Use it for problems with the data a catalog serves. A problem with the registry itself, its crawl, or its export is an ordinary bug report on the same repo.
 
+To check that you have the tools, run `uv run skills/portolan-cli/scripts/preflight.py --skill report-catalog-issue` from the plugin directory.
+
 ## Step 1: Resolve the catalog against the registry
 
 Only a registered catalog can be reported. The registry export lists every one. Each child link includes the registry id.

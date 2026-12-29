@@ -11,7 +11,7 @@ The script recognizes these forms and no others. A version in any other form
 stays as you wrote it, and nothing reports that it is old:
 
     rashid 0.5.2, rashid v0.5.2, rashid==0.5.2, chiitiler@2.1.1
-    RASHID_VERSION=0.5.2, ${RASHID_VERSION:-0.5.2}
+    RASHID_VERSION=0.5.2, ${RASHID_VERSION:-0.5.2}, "rashid": "0.5.2"
     rashid>=0.5.2,<0.6.0, rashid `>=0.5.2,<0.6.0`
     MIN_VERSION = (0, 5, 2) and MAX_VERSION, on a line that names rashid
     Portolan v0.3.0, Portolan spec v0.3.0, Portolan specification v0.3.0
@@ -72,6 +72,7 @@ def rules(pins: dict) -> list[tuple[re.Pattern[str], str]]:
             continue
         value = pin_value(pins[pin]).removeprefix("v")
         out.append((re.compile(rf"(?i)(?<![\w/-]){name}`?(?:==|@| v?)(\d+\.\d+\.\d+)(?![\w.]*\d)"), value))
+        out.append((re.compile(rf'"{re.escape(pin)}": "(\d+\.\d+\.\d+)"'), value))
         constant = pin.removesuffix("-cli").replace("-", "_").upper()
         out.append((re.compile(rf"\b{constant}_VERSION(?:=[\"']?|:-)(\d+\.\d+\.\d+)"), value))
     if "rashid" in pins:
