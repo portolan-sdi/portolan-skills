@@ -329,6 +329,11 @@ def check_match(m, fields, where, r):
     text = [isinstance(x, str) for x in many]
     whole = all(isinstance(x, str) or not isinstance(x, bool) and float(x).is_integer() for x in many)
     converted = (any(text) and not all(text)) or not whole
+    if not converted and fields and is_get(m[1]):
+        kind = str(fields.get(m[1][1], "")).lower()
+        if (kind == "number" and all(text)) or (kind == "string" and not any(text)):
+            r.add("ERROR", where, "%s is a %s in the tiles, and the match labels are not, so no branch applies"
+                  % (m[1][1], kind))
     proposed = copy.deepcopy(m)
     if converted:
         if not isinstance(proposed[1], list) or proposed[1][:1] != ["to-string"]:
@@ -345,11 +350,7 @@ def check_match(m, fields, where, r):
     elif copies:
         r.repair("ERROR", where, "%d match labels repeat an earlier one, or the style does not load" % copies,
                  lambda: m.__setitem__(slice(None), proposed))
-    elif fields and is_get(m[1]):
-        kind = str(fields.get(m[1][1], "")).lower()
-        if (kind == "number" and all(text)) or (kind == "string" and not any(text)):
-            r.add("ERROR", where, "%s is a %s in the tiles, and the match labels are not, so no branch applies"
-                  % (m[1][1], kind))
+
 
 
 def check_paint(layer, layers, r):

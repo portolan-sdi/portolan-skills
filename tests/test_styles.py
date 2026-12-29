@@ -654,3 +654,9 @@ def test_conflicting_match_colors_require_a_choice(archive, labels):
 def test_constant_comparison_does_not_crash_ramp_check(archive):
     s = style({"type": "fill", "filter": ["==", 1, 1], "paint": {"fill-color": RAMP_V}})
     assert run(archive, s, fix=True).rows
+
+
+def test_fix_still_reports_wrong_column_type_for_duplicate_labels(archive):
+    s = style({"type": "fill", "paint": {"fill-color": ["match", ["get", "code"], "1", "#111", "1", "#111", "#ccc"]}})
+    r = run(archive, s, fix=True)
+    assert any("no branch applies" in message for message in found(r, "ERROR"))
