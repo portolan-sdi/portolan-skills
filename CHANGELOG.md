@@ -109,6 +109,9 @@ describe the releases that had a version number.
 - The bbox filter in `reading-portolan` keeps features that cross the edge of the
   search window (#117).
 - The fact collector no longer hangs on a large catalog (#100).
+- The catalog grader uses a documented URL prefix for relative SQL paths below
+  the instruction, including when it runs claim checks or retries SQL blocks
+  (#104).
 - The rights checker finds hosted partitioned and alternate data, including
   storage addresses that use different URL schemes.
 - The style linter leaves conflicting class colors for the author to resolve.

@@ -51,14 +51,24 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 NUMBER_RE = re.compile(r"(?<![\w.#/-])(\d{1,3}(?:[,  ]\d{3})+|\d+(?:\.\d+)?)(\s?%|\s+[A-Za-z][A-Za-z-]*)?")
 # data.source.coop serves raw bytes. For a document or a folder, a reader needs the source.coop page.
 RAW_PAGE_RE = re.compile(r"https://data\.source\.coop/(?:[^\s?#]*/)?(?:[^\s?#/.]*|[^\s?#/]*\.md)(?:[?#].*)?$", re.IGNORECASE)
-READ_FN_RE = re.compile(
-    r"\b(read_parquet|parquet_scan|read_csv|read_csv_auto|read_json|read_json_auto|st_read|parquet_metadata|parquet_file_metadata)\s*\(\s*'([^']+)'",
+READ_FUNCTIONS = r"read_parquet|parquet_scan|read_csv|read_csv_auto|read_json|read_json_auto|st_read|parquet_metadata|parquet_file_metadata"
+READ_FN_RE = re.compile(rf"\b({READ_FUNCTIONS})\s*\(\s*'([^']+)'", re.IGNORECASE)
+READ_LIST_RE = re.compile(
+    rf"\b(?:{READ_FUNCTIONS})\s*\(\s*\[\s*(?P<paths>'[^']+'(?:\s*,\s*'[^']+')*\s*,?)\s*\]",
     re.IGNORECASE,
 )
+LIST_PATH_RE = re.compile(r"(')([^']+)'")
 # DuckDB also accepts quoted paths in FROM and JOIN. `IS DISTINCT FROM 'x'`
 # matches without groups, because it compares a value.
 SCAN_RE = re.compile(r"\bDISTINCT\s+FROM\s+'[^']*'|\b(FROM|JOIN)\s+'([^']+\.[A-Za-z0-9]+)'", re.IGNORECASE)
 SQL_LANGS = {"sql", "duckdb"}
+SQL_BASE_GAP = r"(?:[ \t]+|[ \t]*\n[ \t]*)"
+SQL_BASE_RE = re.compile(
+    rf"(?:bare{SQL_BASE_GAP}relative{SQL_BASE_GAP}paths(?:(?!\n\s*\n).)*?Prefix{SQL_BASE_GAP}them{SQL_BASE_GAP}with"
+    rf"|Prefix{SQL_BASE_GAP}bare{SQL_BASE_GAP}relative{SQL_BASE_GAP}SQL{SQL_BASE_GAP}paths{SQL_BASE_GAP}with){SQL_BASE_GAP}"
+    r"(?:\[`(?P<link>[^`]+)`\]\([^)]*\)|`(?P<literal>[^`]+)`)",
+    re.IGNORECASE | re.DOTALL,
+)
 # Claim queries return rows that disprove the claim.
 QUERY_START = r"(?:SELECT\b|WITH\s+(?:RECURSIVE\s+)?\"?\w+\"?\s*(?:\([^)]*\)\s*)?AS\b)"
 CLAIM_START_RE = re.compile(rf"(?<![\w-]){QUERY_START}", re.IGNORECASE)
@@ -398,6 +408,28 @@ def parse_markdown(text: str) -> dict:
         "bare_urls": bare,
         "words": len(re.findall(r"\b\w+\b", stripped)),
     }
+
+
+def documented_sql_base(prose: list[tuple[int, str]]) -> tuple[str, int] | None:
+    """Use a single explicit URL prefix for bare relative SQL paths below it."""
+    lines = dict(prose)
+    text = "\n".join(lines.get(n, "") for n in range(1, max(lines, default=0) + 1))
+    matches = list(SQL_BASE_RE.finditer(text))
+    bases = {m.group("link") or m.group("literal") for m in matches}
+    if len(bases) != 1:
+        return None
+    base = bases.pop()
+    try:
+        parts = urllib.parse.urlsplit(base)
+        if (
+            is_url(base) and parts.hostname and parts.username is None and parts.password is None
+            and (parts.port is None or parts.port > 0) and not parts.query and not parts.fragment
+            and parts.path.endswith("/") and "'" not in base and not any(c.isspace() for c in base)
+        ):
+            return base, text.count("\n", 0, matches[0].end()) + 1
+    except ValueError:
+        pass
+    return None
 
 
 def claim_sql(comment: str) -> str | None:
@@ -845,7 +877,10 @@ def classify(out: dict, text: str) -> dict:
 def relative_scans(code: str, doc_ref: str) -> list[tuple[re.Match, str, str]]:
     """Find the relative paths that a query reads, with the address of each file."""
     out = []
-    for m in [*READ_FN_RE.finditer(code), *SCAN_RE.finditer(code)]:
+    matches = [*READ_FN_RE.finditer(code), *SCAN_RE.finditer(code)]
+    for match in READ_LIST_RE.finditer(code):
+        matches.extend(LIST_PATH_RE.finditer(code, match.start("paths"), match.end("paths")))
+    for m in matches:
         path = m.group(2)
         if path is None or is_url(path) or path.startswith(("s3://", "gs://", "/")):
             continue
@@ -856,10 +891,11 @@ def relative_scans(code: str, doc_ref: str) -> list[tuple[re.Match, str, str]]:
     return out
 
 
-def prepare_sql(code: str, doc_ref: str) -> tuple[str, list[str]]:
-    """Record relative SQL paths, and resolve them against a published document URL."""
-    scans = relative_scans(code, doc_ref)
-    if is_url(doc_ref):
+def prepare_sql(code: str, doc_ref: str, sql_base: str | None = None, absolute_local: bool = False) -> tuple[str, list[str]]:
+    """Record relative SQL paths and resolve them against their documented base."""
+    base = sql_base or doc_ref
+    scans = relative_scans(code, base)
+    if is_url(base) or absolute_local:
         for m, _, address in sorted(scans, key=lambda scan: -scan[0].start(2)):
             code = code[: m.start(2)] + address + code[m.end(2) :]
     return code, list(dict.fromkeys(f"{path} -> {address}" for _, path, address in scans))
@@ -903,9 +939,9 @@ def query(sql: str, timeout: int, max_rows: int = 200, spatial: bool = False, cw
     return classify(out, out.get("error", ""))
 
 
-def run_sql(code: str, doc_ref: str, local_root: str | None, timeout: int, max_rows: int = 5, spatial: bool = False) -> dict:
+def run_sql(code: str, doc_ref: str, local_root: str | None, timeout: int, max_rows: int = 5, spatial: bool = False, sql_base: str | None = None) -> dict:
     """Run SQL from a document."""
-    sql, relative = prepare_sql(code, doc_ref)
+    sql, relative = prepare_sql(code, doc_ref, sql_base)
     try:
         cwd, copy = work_dir(doc_ref, local_root)
     except CatalogCopyError as exc:
@@ -1118,6 +1154,8 @@ def collect_doc(crawl: Crawl, node: dict, ref: str, kind: str, key: str) -> dict
     ]
     doc["unit_lines"] = [{"line": n, "text": line.strip()[:300]} for n, line in md["prose"] if UNIT_RE.search(line)][:30]
     doc["_blocks"] = md["blocks"]
+    if sql_base := documented_sql_base(md["prose"]):
+        doc["sql_base"], doc["sql_base_line"] = sql_base
     doc["_claim_checks"] = [{"line": c["line"], "sql": sql} for c in md["comments"] if (sql := claim_sql(c["text"]))]
     doc["links"] = []
     for link in md["links"] + [{"text": "(image)", "href": h} for h in md["images"]]:
@@ -1870,7 +1908,7 @@ def run_doc_code(crawl: Crawl, max_blocks: int, timeout: int, shell: bool) -> li
             if not doc or not doc.get("_blocks"):
                 continue
             earlier: list[str] = []
-            sql_setup: list[str] = []
+            sql_setup: list[tuple[str, str | None]] = []
             for b in doc["_blocks"]:
                 lang = b.lang or "(none)"
                 if lang in SQL_LANGS:
@@ -1888,13 +1926,24 @@ def run_doc_code(crawl: Crawl, max_blocks: int, timeout: int, shell: bool) -> li
                     results.append({**base, "ok": None, "error": f"not run, over the {max_blocks}-block limit"})
                     continue
                 if runner == "sql":
-                    res = run_sql(b.code, doc["href"], crawl.local_root, timeout)
+                    sql_base = doc.get("sql_base") if b.line >= doc.get("sql_base_line", 0) else None
+                    res = run_sql(b.code, doc["href"], crawl.local_root, timeout, sql_base=sql_base)
                     if not res.get("ok") and sql_setup:
-                        again = run_sql("\n".join([*sql_setup, b.code]), doc["href"], crawl.local_root, timeout)
+                        setup = []
+                        earlier_paths = []
+                        for stmt, stmt_base in sql_setup:
+                            # A setup statement above the URL instruction keeps its own base.
+                            if stmt_base != sql_base:
+                                stmt, paths = prepare_sql(stmt, doc["href"], stmt_base, absolute_local=True)
+                                earlier_paths.extend(paths)
+                            setup.append(stmt)
+                        again = run_sql("\n".join([*setup, b.code]), doc["href"], crawl.local_root, timeout, sql_base=sql_base)
                         if again.get("ok"):
                             again["ran_after_earlier_blocks"] = len(sql_setup)
+                            if earlier_paths:
+                                again["relative_paths_resolved"] = list(dict.fromkeys([*earlier_paths, *again.get("relative_paths_resolved", [])]))
                             res = again
-                    sql_setup.extend(sql_setup_statements(b.code))
+                    sql_setup.extend((stmt, sql_base) for stmt in sql_setup_statements(b.code))
                     if same := identical_totals(res):
                         res["identical_totals"] = same
                 elif runner == "python":
@@ -1921,7 +1970,8 @@ def run_claim_checks(crawl: Crawl, max_blocks: int, timeout: int) -> list[dict]:
                     results.append({"node": n["path"] or ".", "doc": kind, "line": c["line"], "ok": None, "error": "not run, over the limit"})
                     continue
                 note_place(f"{n['path'] or '.'}/{kind}:{c['line']}")
-                res = run_sql(c["sql"], doc["href"], crawl.local_root, timeout, spatial=bool(SPATIAL_RE.search(c["sql"])))
+                sql_base = doc.get("sql_base") if c["line"] >= doc.get("sql_base_line", 0) else None
+                res = run_sql(c["sql"], doc["href"], crawl.local_root, timeout, spatial=bool(SPATIAL_RE.search(c["sql"])), sql_base=sql_base)
                 res["claim_holds"] = (not res.get("rows")) if res.get("ok") else None
                 results.append({"node": n["path"] or ".", "doc": kind, "line": c["line"], "sql": c["sql"][:2000], **res})
     return results

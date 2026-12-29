@@ -230,6 +230,66 @@ def test_prepare_sql_resolves_bare_file_scans(facts_mod):
     assert facts_mod.prepare_sql(keep, "https://h.example/c/AGENTS.md") == (keep, [])
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("Prefix bare relative SQL paths with `https://h.example/c/`.", "https://h.example/c/"),
+    ("The recipes use bare relative paths (`'roads/data.parquet'`) for\nreadability. "
+     "Prefix them with [`https://h.example/c/`](https://page.example/roads/) to run remotely.", "https://h.example/c/"),
+    ("The recipes use bare relative paths. Prefix\nthem with `https://h.example/c/`.", "https://h.example/c/"),
+    ("The recipes use bare relative\npaths. Prefix them with `https://h.example/c/`.", "https://h.example/c/"),
+    ("Prefix bare relative SQL\npaths with `https://h.example/c/`.", "https://h.example/c/"),
+    ("Prefix bare relative SQL\n\npaths with `https://h.example/c/`.", None),
+    ("Prefix them with `https://h.example/c/`.", None),
+    ("These recipes use bare relative paths.\n```sql\nSELECT 1;\n```\n"
+     "Prefix them with `https://h.example/c/`.", None),
+    ("These recipes use bare relative paths.\n<!-- An unrelated comment -->\n"
+     "Prefix them with `https://h.example/c/`.", None),
+    ("Prefix bare relative SQL paths with `https://h.example/c`.", None),
+    ("Prefix bare relative SQL paths with `https://h.example/c/?secret=x`.", None),
+    ("Prefix bare relative SQL paths with `https://user@h.example/c/`.", None),
+    ("Prefix bare relative SQL paths with `https://h.example:invalid/c/`.", None),
+    ("Prefix bare relative SQL paths with `https://h.example/c'd/`.", None),
+    ("Prefix bare relative SQL paths with `https://h.example/c%27d/`.", "https://h.example/c%27d/"),
+    ("Prefix bare relative SQL paths with `../`.", None),
+    ("Prefix bare relative SQL paths with `https://h.example/c/`.\n\n"
+     "Prefix bare relative SQL paths with `https://other.example/c/`.", None),
+    ("```sql\n-- Prefix bare relative SQL paths with `https://h.example/c/`.\n```", None),
+])
+def test_documented_sql_base(facts_mod, text, expected):
+    found = facts_mod.documented_sql_base(facts_mod.parse_markdown(text)["prose"])
+    assert (found[0] if found else None) == expected
+
+
+def test_prepare_sql_uses_the_explicit_base(facts_mod):
+    code = "SELECT * FROM 'roads/data.parquet' JOIN read_parquet('rivers/data.parquet') USING (id)"
+    doc = "https://h.example/c/roads/AGENTS.md"
+    base = "https://h.example/c/"
+    sql, resolved = facts_mod.prepare_sql(code, doc, base)
+    assert "'https://h.example/c/roads/data.parquet'" in sql
+    assert "'https://h.example/c/rivers/data.parquet'" in sql
+    assert resolved == [
+        "rivers/data.parquet -> https://h.example/c/rivers/data.parquet",
+        "roads/data.parquet -> https://h.example/c/roads/data.parquet",
+    ]
+    for doc in (doc, "/local/c/roads/AGENTS.md"):
+        assert facts_mod.prepare_sql(code, doc, base) == (sql, resolved)
+    default, _ = facts_mod.prepare_sql(code, "https://h.example/c/roads/AGENTS.md")
+    assert "'https://h.example/c/roads/roads/data.parquet'" in default
+
+
+def test_prepare_sql_rewrites_list_of_paths(facts_mod):
+    code = "SELECT count(*) FROM read_parquet(['roads/a.parquet',\n 'https://other.example/b.parquet', 'rivers/c.parquet'], union_by_name=true)"
+    doc = "https://h.example/c/roads/AGENTS.md"
+    base = "https://h.example/c/"
+    rewritten, paths = facts_mod.prepare_sql(code, doc, base)
+    assert rewritten == code.replace("roads/a.parquet", base + "roads/a.parquet").replace("rivers/c.parquet", base + "rivers/c.parquet")
+    assert paths == [
+        f"roads/a.parquet -> {base}roads/a.parquet",
+        f"rivers/c.parquet -> {base}rivers/c.parquet",
+    ]
+    default, _ = facts_mod.prepare_sql(code, doc)
+    assert "https://h.example/c/roads/roads/a.parquet" in default
+
+
 def test_sql_setup_statements(facts_mod):
     code = "INSTALL spatial;\nLOAD spatial; -- for ST_ functions\nSET VARIABLE base = 'https://h.example';\nSELECT 1;\nCREATE OR REPLACE SECRET s (TYPE s3);"
     assert facts_mod.sql_setup_statements(code) == [
@@ -637,6 +697,42 @@ def test_base_url_reads_the_local_files(facts_mod, catalog, tmp_path):
     broken = {b["target"] for b in facts["links"]["broken"]}
     assert str(catalog / "roads" / "gone.parquet") in broken
     assert str(catalog / "roads" / "data.parquet") not in broken
+
+
+def test_explicit_sql_base_runs_the_documented_files(facts_mod, catalog, tmp_path):
+    # Both locations exist and contain different data. Do not select by existence.
+    nested = catalog / "roads" / "roads"
+    nested.mkdir()
+    write_parquet(nested / "data.parquet", "SELECT 999 AS n")
+    (catalog / "roads" / "AGENTS.md").write_text("# Roads\n")
+    (catalog / "rivers" / "AGENTS.md").write_text("# Rivers\n")
+    (catalog / "roads" / "README.md").write_text(
+        "# Roads\n\n```sql\nSELECT sum(n) FROM 'roads/data.parquet';\n```\n"
+        "<!-- claim check: SELECT * FROM 'roads/data.parquet' WHERE n < 99 -->\n\n"
+        "```sql\nSET VARIABLE source_n = (SELECT sum(n) FROM 'roads/data.parquet');\n```\n\n"
+        f"The recipes below use bare relative paths (`'roads/data.parquet'`) for\n"
+        f"readability. Prefix them with [`{BASE}`](https://page.example/roads/) to run remotely.\n\n"
+        "```sql\nSELECT sum(n) FROM 'roads/data.parquet';\n```\n"
+        "```sql\nSET VARIABLE ready = 1;\n```\n"
+        "```sql\nSELECT sum(n) FROM 'roads/data.parquet' WHERE CASE WHEN getvariable('ready') IS NULL "
+        "OR getvariable('source_n') IS NULL THEN error('setup required') "
+        "ELSE getvariable('source_n') = 999 END;\n```\n"
+        "<!-- claim check: SELECT * FROM 'roads/data.parquet' WHERE n >= 99 -->\n"
+    )
+    (catalog / "rivers" / "README.md").write_text("# Rivers\n```sql\nSELECT sum(n) FROM 'data.parquet';\n```\n")
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--base-url", BASE, "--no-links")
+    earlier, _, direct, _, retry = [q for q in facts["queries"] if q["node"] == "roads"]
+    assert earlier["rows"] == [["999"]]
+    assert earlier["relative_paths_resolved"] == [f"roads/data.parquet -> {BASE}roads/roads/data.parquet"]
+    assert direct["rows"] == retry["rows"] == [["15"]]
+    assert retry["ran_after_earlier_blocks"] == 2
+    assert retry["relative_paths_resolved"] == [f"roads/data.parquet -> {BASE}roads/roads/data.parquet", f"roads/data.parquet -> {BASE}roads/data.parquet"]
+    assert direct["relative_paths_resolved"] == [f"roads/data.parquet -> {BASE}roads/data.parquet"]
+    before, after = facts["claim_checks"]
+    assert before["claim_holds"] is after["claim_holds"] is True
+    [default] = [q for q in facts["queries"] if q["node"] == "rivers"]
+    assert default["rows"] == [["15"]]
+    assert default["relative_paths_resolved"] == [f"data.parquet -> {BASE}rivers/data.parquet"]
 
 
 def test_blocks_read_a_sibling_collection(facts_mod, catalog, tmp_path):

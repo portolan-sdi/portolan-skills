@@ -48,6 +48,8 @@ The script writes `$OUT/facts.json` and saves copies of the documents and images
 
 Because the script executes SQL and Python from the catalog's documents, run it on a disposable machine, such as a CI runner, with no credentials or other valuable files. For a local catalog, the script makes an independent copy. It uses copy-on-write clones when the file system supports them and copies up to 2 GB of other files, subject to available disk space. If it cannot copy the entire catalog, it leaves the documented code unrun and reports the reason. The copy protects ordinary relative file operations. Code can still access any file that the machine permits it to access. The script compares the size and modification time of the original files after each block and lists any changes in `catalog_files_changed`.
 
+For relative SQL paths, the collector uses the document directory unless its prose specifies a URL prefix, for example `Prefix bare relative SQL paths with` followed by an HTTP(S) directory URL in backticks. It also recognizes a paragraph about bare relative paths that says `Prefix them with` followed by the URL. The URL can be the text of a Markdown link. The prefix applies to SQL and claim checks below the instruction. Conflicting or invalid prefixes use the document directory.
+
 The script installs Python dependencies with `uv`. If you also need to run shell blocks, add `--run-shell`. Read any remaining blocks listed in `code_blocks_not_run` yourself.
 
 To run the collector in the CI of another repository, give `uv` the address of the script at one commit of this repository. The facts then change only when you change the commit:
