@@ -6,9 +6,9 @@ the approved design promises.
 ## Tests in the browser repository
 
 `portolan-browser` contains unit tests and end-to-end tests. It contains **no screenshot
-baselines** and **no visual regression suite**. It also tests **no mobile viewport**, because
-the `Pixel 5` project is commented out in `playwright.config.js`. Only Desktop Chrome at
-1280x720 runs.
+baselines** and **no visual regression suite**. Its tests run in Desktop Chrome at 1280x720.
+One file, `tests/e2e/layout-mobile.spec.js`, sets a phone viewport, and it covers the stock
+layout only.
 
 So your script must set every viewport itself, and must assert computed values rather than
 compare images.
@@ -83,8 +83,8 @@ Cover these when the catalog contains them:
 - Populated and empty topic, department, and tag states.
 - Direct links. A filtered view should store its selection in the URL and reload the same.
 - License, provenance, documentation, and download affordances.
-- Footer provenance. The footer must link to the data and to the publisher. It must also
-  link to the source code.
+- Provenance links. The About section of the More menu must link to the data, to the publisher,
+  and to the source code. `footerLinks` sets these links.
 
 ### Visual
 
@@ -106,9 +106,8 @@ Cover these when the catalog contains them:
 
 - A production build, with `pnpm run build`.
 - No console errors. Filter the known noise, such as favicon and `ResizeObserver` messages.
-- Browser memory and responsiveness on the largest layer. The browser caps a direct parquet
-  read at 10000 rows and 50 MB, and caps COG overlays at 16. A collection near a cap is the
-  one to check.
+- Browser memory and responsiveness on the largest layer. Check a collection that is near one
+  of the caps in [Size gates](catalog-ui-contract.md#size-gates).
 
 ## Report by owner
 

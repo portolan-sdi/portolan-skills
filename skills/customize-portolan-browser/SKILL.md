@@ -30,6 +30,10 @@ This skill changes the user interface only.
 
 ## Inputs you must have
 
+To see which tools are missing, run
+`uv run "$SKILL/../portolan-cli/scripts/preflight.py" --skill customize-portolan-browser`,
+where `SKILL` is the directory of this skill.
+
 Ask for any input you do not have. Do not invent a catalog. Do not pick an unrelated browser
 version. Do not infer the publisher from weak evidence.
 
@@ -71,10 +75,9 @@ approved requirement.
 
 ### Layer 1: the root catalog
 
-The root catalog sets 9 options through a `stac_browser` field, with no rebuild. They are
-`apiCatalogPriority`, `cardViewMode`, `crossOriginMedia`, `defaultCollectionSort`,
-`defaultItemSort`, `defaultThumbnailSize`, `displayGeoTiffByDefault`, `preferredAssets`, and
-`showThumbnailsAsAssets`. Read them. Never write them, because the catalog is immutable here.
+The root catalog can set some options through a `stac_browser` field, with no rebuild.
+[Options the root catalog sets](reference/catalog-ui-contract.md#options-the-root-catalog-sets)
+lists them. Read them. Never write them, because the catalog is immutable here.
 
 ### Layer 2: `config.js`
 
@@ -84,9 +87,24 @@ file, `SB_*` environment variables, and `window.STAC_BROWSER_CONFIG` from
 
 The keys a rebrand normally sets are `catalogUrl`, `catalogTitle`, `catalogImage`,
 `catalogTitleAfterImage`, `allowExternalAccess`, `allowedDomains`, `enforcedColorMode`,
-`supportedLocales`, `pathPrefix`, `historyMode`, `cardViewMode`, `defaultCollectionSort`,
-`showKeywordsInCatalogCards`, `preferredAssets`, `socialSharing`, `registryUrl`, and
-`footerLinks`. `docs/options.md` documents every key.
+`supportedLocales`, `pathPrefix`, `historyMode`, `defaultCollectionSort`, `preferredAssets`,
+`socialImage`, `socialSharing`, `registryUrl`, `tileServerUrl`, and `footerLinks`.
+`docs/options.md` documents every key.
+
+Three of these keys act in ways that a rebrand must plan for:
+
+- `footerLinks` fills the About section of the More menu, which is the "…" button in the bar.
+  The browser has no page footer.
+- `socialImage` is the picture in a link preview for a page that has no thumbnail. The default
+  is a Portolan card. `docs/social-cards.md` explains how to make another one, and how
+  `pnpm run build:social` writes the previews into static pages.
+- `tileServerUrl` is `https://tiles.portolan-sdi.org` by default. The browser asks that server
+  for tiles before it reads a PMTiles archive or a COG itself. Set the key to `null` when the
+  publisher wants no requests to that server. The default basemaps also come from it, so
+  replace them too.
+
+`cardViewMode` and `showKeywordsInCatalogCards` do not change how a catalog page lists its child
+catalogs and collections. The page shows them as tiles or rows with a fixed layout.
 
 A browser that serves one catalog sets `catalogUrl`, and sets `allowExternalAccess` to false.
 That choice skips the registry start page.
@@ -110,8 +128,8 @@ you override a string without a code change. Rename the STAC nouns there:
 }
 ```
 
-Apply these cautions. The `catalogs`, `items`, and `search` groups hold their own worded
-copies of the same nouns, so change those keys too. Repeat every override in each locale
+Apply these cautions. The `bar`, `catalogs`, `items`, `panel`, and `search` groups hold their
+own worded copies of the same nouns, so change those keys too. Repeat every override in each locale
 listed in `supportedLocales`. Each `footerLinks` label resolves as an i18n key first, and
 falls back to the literal text.
 
@@ -119,8 +137,9 @@ falls back to the literal text.
 
 `widgets.config.js` maps a hook id to an array of widget definitions. The browser has 23
 hooks. `docs/widgets.md` lists them, and `pnpm run docs:hooks` regenerates that list. The
-useful ones for a landing page are `root-start`, `root-before-content`, `footer-start`,
+useful ones for a landing page are `root-start`, `root-before-content`,
 `view-catalog-meta-start`, `view-catalog-catalogs-start`, and `view-catalog-items-end`.
+`footer-start` puts a widget in the About section of the More menu, not at the end of the page.
 
 `src/widgets/` includes `AlertBox`, `CustomText`, `ExternalWarning`, and `Featured`.
 A definition takes an `id` or `component`, plus `props` and an optional `condition`. The `condition` receives
@@ -133,25 +152,35 @@ The existing forks do not use this layer. Check it before you write a component.
 `src/theme/variables.scss` holds the palette, the fonts, and the breakpoints as Sass
 variables. Put every brand value there. Do not paste a hex literal into a component.
 
-`src/theme/custom.scss` takes anything a variable cannot express. `docs/styling.md` states
-that upstream never changes that file, so it is the safe place for an override.
+`src/theme/custom.scss` holds the Portolan theme, and takes anything a variable cannot
+express. Upstream changes this file. Put your rules at the end of it, as `docs/styling.md`
+says, so that a merge from upstream causes few conflicts.
 
-`custom.scss` already hardcodes `#202a4f`, `#343e63`, and `#d4d8e8`, which do not follow
-`$primary`, so a rebrand must edit them. Styling is build time only. The `--sb-*` custom
-properties come from `page.scss`. A comment there refers to a `runtime-style.css` that the
-repository does not contain.
+The theme rules read CSS custom properties with the prefix `--pb-`. `docs/styling.md` lists
+them. Most take their value from a variable, such as `--pb-accent` from `$primary`. These ones
+hold a literal color instead, so a rebrand must override them at the end of `custom.scss`:
+`--pb-line-2`, `--pb-fill`, `--pb-fill-2`, `--pb-accent-ink`, `--pb-accent-soft`, `--pb-map-bg`,
+`--pb-glass`, `--pb-shadow-1`, `--pb-shadow-2`, `--bs-border-color`, and
+`--bs-border-color-translucent`.
 
-`index.html` holds the favicon and the web font link as literal text. Edit the file. Only
-`catalogUrl`, `catalogTitle`, and `pathPrefix` are interpolated there.
+The bar takes its background from `--pb-surface` and its height from `--pb-bar-height`. The
+`$header-background`, `$header-color`, and `$header-font-size` variables style the old header row, and do not
+change the bar.
+
+`index.html` holds the favicon and the web font link as literal text. The fonts come from
+Google Fonts. Edit the file. Only `catalogTitle` and `pathPrefix` are interpolated there.
 
 ### Layer 6: site-local components
 
 Add a component only for an approved requirement that the layers above cannot meet. Keep the
 change narrow. Preserve normal browser behavior.
 
-Both forks replaced the upstream `.site` header row in `src/StacBrowser.vue` with their own
-header component. Each passes the upstream props and events straight through, which keeps
-search, the sidebar, authentication, and the locale chooser working. Follow that pattern.
+To replace the bar, put your own component in place of `AppBar` in `src/StacBrowser.vue`. Pass
+the same props and events through, and reuse the components that `AppBar.vue` contains:
+`Breadcrumb`, `JumpTo`, `StacSource`, `LanguageChooser`, and `MoreMenu`. Search, the sidebar,
+authentication, the locale chooser, and the footer links then keep working. Both forks replaced
+the header in this way, but they did it before `AppBar` existed. Follow their pattern, and do
+not copy their code.
 
 Give each new file a name that identifies the publisher, such as `StlHeader.vue`. Keep data-derived behavior
 generic. Read catalog metadata. Never key behavior to a collection id, and never correct a
@@ -165,10 +194,23 @@ Do not build a second frontend. Do not replace portolan-browser with a new appli
 spread it into the MapLibre constructor from `src/components/maps/MapMixin.js`. Add it the
 same way when the design bounds the map to a region.
 
-`basemaps.config.js` exports `configureBasemap(stac)`. This fork uses MapLibre, so a vector
-basemap is `{ url, title }` and a raster basemap is
-`{ title, raster: true, attribution, tiles: [...] }`. `docs/basemaps.md` still documents the
-OpenLayers keys of the parent project, so do not follow it.
+The map opens on the bounding box of the collection or item. `MapMixin.js` sets `bounds` for
+that, or `center` and `zoom` when the box is missing or spans 300 degrees of longitude or more.
+Spread `MAP_CONSTRAINTS` after `...start`. A home view in it then applies only when the object
+has no such box, because MapLibre lets `bounds` win over `center` and `zoom`.
+
+`basemaps.config.js` exports `configureBasemap(stac)`. Portolan Browser uses MapLibre, so a
+vector basemap is `{ url, title }` and a raster basemap is
+`{ title, raster: true, attribution, tiles: [...] }`. A vector basemap can also take an
+`underlay`, a raster source that the map draws below the style. The default Satellite basemap
+uses it to put imagery under a style that has only lines and labels.
+
+In `docs/basemaps.md`, follow the overview and the "Underlay" section. The other options there
+are the OpenLayers keys of the parent project, and this browser does not read them.
+
+The four default Earth basemaps are Paper, Positron, Dark, and Satellite. Their styles come from
+the [Portolan tile service](https://tiles.portolan-sdi.org/basemaps/). Keep them unless the
+approved design needs others.
 
 ## Step 4: Verify representative behavior
 
@@ -176,8 +218,8 @@ A homepage screenshot is not verification. Read `reference/verification.md`. Cop
 `reference/verify-template.mjs` into the repository as `verify-<publisher>.mjs` and fill in
 the publisher assertions.
 
-The repository contains no screenshot baselines and tests no mobile viewport, so your script
-must set both viewports itself. Run the repository checks as well:
+The repository contains no screenshot baselines, and its one phone layout test covers the
+stock layout, so your script must set both viewports itself. Run the repository checks as well:
 
 ```bash
 pnpm run lint

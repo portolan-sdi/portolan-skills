@@ -24,14 +24,18 @@ whose `version` is not 8 is rejected.
 The style title comes from `asset.title`, and falls back to the asset key with a leading
 `styles/` removed.
 
-A legend comes from the `fill-color` of a `fill` layer or the `circle-color` of a `circle`
-layer. The browser tries the layers that draw at the current zoom first, then the others. It
+A legend comes from the `fill-color` of a `fill` layer, the `circle-color` of a `circle` layer,
+or the `line-color` of a `line` layer. The browser ignores a `line` layer when a `fill` or
+`circle` layer with a color of its own draws the same source layer, because the line is then an
+outline. The browser tries the layers that draw at the current zoom first, then the others. It
 uses the first layer that gives a legend, and it reads the legend again after each zoom.
 
 The browser understands two expression forms, `step` and `match`. It first resolves a
-`["step", ["zoom"], ...]` wrapper to the ramp for the current zoom. A plain color string, an
-`interpolate`, or a `case` yields no legend. A swatch that is not a color string also yields
-no legend. The panel then hides.
+`["step", ["zoom"], ...]` wrapper to the ramp for the current zoom. When no layer has such an
+expression, a layer with one plain color gives a legend of one swatch. The label is the `name`
+of the style, or the layer id when the style has no name. A style that gives each class its own
+layer and plain color shows only the first of those colors. An `interpolate` or a `case` yields
+no legend. The map card then shows only the style name or picker, and the layers button.
 
 **Classify these as catalog findings.** A collection with no style-role asset falls back to
 default vector layers. That is the first thing to check when a style appears not to apply. A
@@ -40,15 +44,24 @@ Do not add a special case to the interface.
 
 ## Tiles and direct rendering
 
-The browser prefers TileJSON, then XYZ, then PMTiles. When any tile asset exists, it drops
-the PMTiles assets so one tile set loads.
+The browser prefers TileJSON, then XYZ, then PMTiles. It loads the assets of the first kind
+that exists, and drops the others.
 
-When any tile asset exists, the browser skips direct GeoParquet rendering. GeoParquet renders
-directly only when the collection has no tile assets.
+When any tiles exist, the browser skips direct rendering of a table. Without tiles, it draws an
+Iceberg table, and it draws GeoParquet only when there is no Iceberg table either. When a reader
+runs a query on the table, the map can draw the matching rows in place of the tiles.
+
+For a PMTiles archive, the browser first asks the tile server that `tileServerUrl` names, which
+is `https://tiles.portolan-sdi.org` by default. That server holds the catalogs of the Portolan
+registry. When it does not hold the archive, the browser reads the archive itself, unless
+`tileServerFallbackToPmtiles` is false. The browser does not ask the server when the collection
+has its own TileJSON or XYZ asset.
 
 Detection rules:
 
 - PMTiles: the media type contains `application/vnd.pmtiles`, or the href ends in `.pmtiles`.
+  The browser reads a collection link with `rel` set to `pmtiles` in the same way, so a
+  collection with that link and no PMTiles asset still draws.
 - XYZ vector: the href holds `{z}`, `{x}`, and `{y}`, and the media type contains
   `application/vnd.mapbox-vector-tile` or `application/x-protobuf`.
 - TileJSON: the media type starts with `application/json`, and `roles` holds `tiles`.
@@ -58,8 +71,12 @@ A style source resolves against the style document's own href, so
 
 ## Rasters
 
-The browser decodes each COG in the browser, so the STAC metadata alone sets the color of each
-pixel. `docs/rasters.md` in the browser gives the order of precedence:
+When the tile server renders a COG or a Zarr store, the map draws the server's tiles, and the
+server decides the colors. Check this before you classify a wrong color: the browser then
+requests `/raster/` URLs from the tile server. The rules below do not apply to such a raster.
+
+The browser decodes every other COG itself, and the STAC metadata alone then sets the color of
+each pixel. `docs/rasters.md` in the browser gives the order of precedence:
 
 1. The `color_hint` of each entry in `classification:classes` on band 1 or on the asset itself. A class with `nodata: true` draws transparent and needs no color hint.
 2. The first render whose `assets` list holds the asset key.
@@ -81,12 +98,14 @@ The browser reads declared metadata before it opens a file.
 
 | Field | Use |
 | --- | --- |
-| `geoparquet:feature_count` | Feature count, checked first |
-| `table:row_count` | Feature count fallback |
+| `table:row_count` | Feature count, checked first |
+| `geoparquet:feature_count` | Feature count fallback |
 | `file:size` | Byte size |
 
-The caps are `MAX_ROWS` at 10000 rows, `MAX_MAP_PARQUET_BYTES` at 50 MB, and `COG_LAYER_CAP`
-at 16 overlays. The layer picker states how many raster assets it could not list.
+The map draws a GeoParquet file directly only up to 10000 features and 50 MB. The
+`maxMapFeatures` option in `config.js` changes the first cap. The second is the constant
+`MAX_MAP_PARQUET_BYTES`. A query is not bound by these two caps. The layer list holds at most 16
+raster assets (`COG_LAYER_CAP`), and states how many it could not list.
 
 A missing `file:size` or row count makes the browser open the file to find out. **That is a
 catalog finding.** Fix it in the catalog, not in the interface.
@@ -103,8 +122,10 @@ catalog finding.**
 
 ## Thumbnails
 
-Card thumbnails come from assets and links that have the `thumbnail` role. The relevant
-options are `defaultThumbnailSize`, `showThumbnailsAsAssets`, and `crossOriginMedia`.
+Card thumbnails come from assets and links that have the `thumbnail` role. A catalog page shows
+each child as a tile, crops the thumbnail to 3:2, and fills the tile with it. A child with no
+thumbnail shows the first one found below it. The relevant options are `showThumbnailsAsAssets`
+and `crossOriginMedia`.
 
 A thumbnail is a designed view. Frame it for the geometry and the card's aspect ratio. The framing
 must still come from valid catalog information. A thumbnail that is blank, that is stretched,
@@ -123,10 +144,11 @@ Do not key behavior to a collection id, or hardcode a correction for one metadat
 
 ## Options the root catalog sets
 
-The root catalog may set 9 browser options through a `stac_browser` field. They are
+The root catalog may set 10 browser options through a `stac_browser` field. They are
 `apiCatalogPriority`, `cardViewMode`, `crossOriginMedia`, `defaultCollectionSort`,
-`defaultItemSort`, `defaultThumbnailSize`, `displayGeoTiffByDefault`, `preferredAssets`, and
-`showThumbnailsAsAssets`.
+`defaultItemSort`, `defaultThumbnailSize`, `displayGeoTiffByDefault`, `maxDisplayPixels`,
+`preferredAssets`, and `showThumbnailsAsAssets`. `docs/options.md` omits `maxDisplayPixels`, but
+`src/StacBrowser.vue` reads it.
 
 Read them, because they explain interface behavior you did not configure. Do not write them,
 because the catalog is immutable in this work. When one of them is wrong, report it as a

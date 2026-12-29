@@ -84,7 +84,7 @@ watch = [
 ]
 
 [portolan-browser]
-sha = "8b05bc9"
+sha = "03b6b88"
 source = "watch:portolan-sdi/portolan-browser"
 watch = [
   "basemaps.config.js",

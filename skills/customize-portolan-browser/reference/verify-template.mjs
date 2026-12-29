@@ -41,10 +41,10 @@ const TOKENS = {
 };
 
 // TODO: the hosts this fork's basemaps and tiles come from.
-const TILE_HOSTS = /cartocdn\.com|arcgisonline\.com/;
+const TILE_HOSTS = /tiles\.portolan-sdi\.org\/basemaps|arcgisonline\.com/;
 
 // TODO: the number of basemaps basemaps.config.js offers.
-const BASEMAP_COUNT = 3;
+const BASEMAP_COUNT = 4;
 
 const DESKTOP = { width: 1440, height: 900 };
 const MOBILE = { width: 390, height: 844 };
@@ -99,7 +99,7 @@ await page.screenshot({ path: `${OUT}/01-root-desktop.png` });
 // TODO: replace the selectors with this fork's header class names.
 const header = await page.evaluate(() => {
   const cs = e => e && getComputedStyle(e);
-  const brand = document.querySelector('.brand');
+  const brand = document.querySelector('.brand-mark');
   return {
     barBg: cs(document.querySelector('header'))?.backgroundColor,
     brandColor: cs(brand)?.color,
@@ -130,8 +130,8 @@ await page.mouse.move(0, 0);
 const type = await page.evaluate(() => {
   const b = getComputedStyle(document.body);
   const h1 = document.querySelector('h1');
-  const link = [...document.querySelectorAll('a')].find(a =>
-    a.innerText.trim().length > 3 && !a.closest('.maplibregl-map') && !a.closest('header'));
+  // A link inside a description. Buttons and tiles are links with other colors.
+  const link = document.querySelector('.styled-description a');
   return {
     bodyFont: b.fontFamily,
     bodyBg: b.backgroundColor,
@@ -148,19 +148,21 @@ if (type.linkColor) {
     `${type.linkColor} (${type.linkText})`);
 }
 else {
-  skip('prose links use the brand color', 'no prose link on the page to sample');
+  skip('prose links use the brand color', 'the root description has no link to sample');
 }
 
-// ---------- 4. Footer provenance ----------
-// A visitor should reach the data, the publisher, and the source code.
+// ---------- 4. Provenance links ----------
+// A visitor should reach the data, the publisher, and the source code. The
+// footerLinks option puts them in the About section of the More menu.
 const footer = await page.evaluate(() =>
-  [...document.querySelectorAll('footer a')].map(a => ({ text: a.innerText.trim(), href: a.href }))
+  [...document.querySelectorAll('.more-menu .about a')].map(a => ({ text: a.textContent.trim(), href: a.href }))
 );
-const labels = footer.map(l => l.text).join(' | ') || 'no footer links';
-// TODO: replace each host with this fork's own.
-check('footer links to the publisher', footer.some(l => l.href.includes('example.org')), labels);
-check('footer links to the catalog', footer.some(l => l.href.includes('source.coop')), labels);
-check('footer links to the source code', footer.some(l => l.href.includes('github.com')), labels);
+const labels = footer.map(l => l.text).join(' | ') || 'no links in the More menu';
+// TODO: replace each host with this fork's own. The stock About section already
+// links to two GitHub repositories, so match your own repository's full URL.
+check('About links to the publisher', footer.some(l => l.href.includes('example.org')), labels);
+check('About links to the catalog', footer.some(l => l.href.includes('source.coop')), labels);
+check('About links to the source code', footer.some(l => l.href.includes('github.com/TODO')), labels);
 
 // ---------- 5. Mobile layout ----------
 await page.setViewportSize(MOBILE);
@@ -241,9 +243,10 @@ else {
       }
 
       // The switcher offers exactly the configured basemaps.
-      await page.click('.map-layercontrol button, .map-layercontrol').catch(() => {});
+      // The button is in the card at the bottom left of the map.
+      await page.click('.map-legend .layers-btn').catch(() => {});
       await page.waitForTimeout(800);
-      const radios = await page.locator('input[type=radio]').count();
+      const radios = await page.locator('.map-legend input[type=radio]').count();
       check(`basemap switcher offers ${BASEMAP_COUNT}`, radios === BASEMAP_COUNT, `${radios} options`);
     }
     await page.screenshot({ path: `${OUT}/03-collection.png` });
@@ -252,7 +255,7 @@ else {
 
 // ---------- 7. Console ----------
 const realErrors = consoleErrors.filter(e =>
-  !/favicon|ResizeObserver/i.test(e)
+  !/favicon|ResizeObserver|unload is not allowed/i.test(e)
   && (catalogLive || !/catalog\.json|Failed to fetch|NetworkError|ERR_|404/i.test(e)));
 check('no console errors', realErrors.length === 0, realErrors.slice(0, 3).join(' ;; ') || 'clean');
 

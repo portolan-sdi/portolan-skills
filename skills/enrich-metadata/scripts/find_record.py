@@ -103,12 +103,26 @@ def resource_view(res: dict) -> dict:
     }
 
 
+DICTIONARY_RE = re.compile(
+    r"dictionar|codebook|code[ _-]?(?:list|table)|(?:field|column|attribute)s? "
+    r"(?:definition|description|list)|lookup|metadata|schema",
+    re.IGNORECASE,
+)
+
+
+def dictionaries(resources: list[dict]) -> list[dict]:
+    """Resources that look like a data dictionary, which define the columns."""
+    views = [resource_view(r) for r in resources]
+    return [v for v in views if DICTIONARY_RE.search(f"{v['name']} {v['url']}")]
+
+
 def match(record: dict, key: str, resources: list[dict]) -> dict | None:
     hits = [r for r in resources if names_key(resource_url(r), key)]
     if not hits:
         return None
     record["matched_resources"] = [resource_view(r) for r in hits]
     record["other_resources"] = [resource_view(r)["name"] for r in resources if r not in hits]
+    record["dictionaries"] = dictionaries(resources)
     if is_url(key):
         record["bundle"] = len(resources) > 1
     else:
@@ -253,6 +267,7 @@ def ckan_hosted(base: str, pkg: dict, resource_id: str) -> list[dict]:
     record = ckan_record(base, pkg)
     record["matched_resources"] = [resource_view(r) for r in hits]
     record["other_resources"] = [resource_view(r)["name"] for r in resources if r not in hits]
+    record["dictionaries"] = dictionaries(resources)
     record["bundle"] = len(resources) > 1
     return [record] if hits else []
 

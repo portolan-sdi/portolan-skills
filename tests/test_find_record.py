@@ -131,3 +131,18 @@ def test_front_matter_invalid_record_is_skipped(fr, tmp_path, capsys):
     path.write_text("---\ndetails: 'unterminated\n---\n")
     assert fr.front_matter(path) == {}
     assert "skipped bad.md" in capsys.readouterr().err
+
+
+def test_data_dictionaries_are_listed(fr):
+    names = [d["name"] for d in fr.dictionaries([
+        {"name": "Parcels (CSV)", "url": "https://example.gov/parcels.csv"},
+        {"name": "Parcels Data Dictionary", "url": "https://example.gov/parcels.pdf"},
+        {"name": "Parcels (HTML)", "url": "https://metadata.example.gov/#parcels"},
+        {"name": "Zoning code list", "url": "https://example.gov/z.xlsx"},
+    ])]
+    assert names == ["Parcels Data Dictionary", "Parcels (HTML)", "Zoning code list"]
+
+
+def test_a_record_reports_its_dictionaries(fr):
+    [record] = fr.jkan(JKAN, "opa_properties_public")
+    assert record["dictionaries"] == []
