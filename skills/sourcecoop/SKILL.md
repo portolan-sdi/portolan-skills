@@ -57,7 +57,7 @@ Other S3 tools, such as the aws CLI, use a different form for the same place: `s
 
 The same two values work for every storage region. Source Cooperative stores repositories in more than one region, such as `us-west-2`, `ca-central-1`, and an Azure region in West Europe. The proxy finds the region of the product. The remote contains no region.
 
-Do not push to a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`. Readers do use the regional bucket, for [partitioned data](#addresses).
+Do not push to a regional bucket such as `s3://us-west-2.opendata.source.coop/{org}/{product}/`. The `source-coop` credentials are valid only at the proxy. AWS rejects them at a regional bucket with `InvalidAccessKeyId`. Readers do use the regional bucket, for [partitioned data](#addresses-for-readers).
 
 Ask the user for one more decision when they publish several small datasets: one product for each dataset, or one product for all of them. A dataset with its own title, licence, and citation gets its own product, because the product page shows one README. In a product with a single collection, put the data files next to `collection.json`, without more folders. Add folders when the product holds several collections or many partitions.
 
@@ -248,7 +248,7 @@ A script that runs after an upload and reads the same file needs this too. Other
 
 Then open the catalog in the browser and confirm that the default style shows data: `https://browser.portolan-sdi.org/#/external/data.source.coop/{org}/{product}/catalog.json`.
 
-## Addresses
+## Addresses for readers
 
 | Use | Address |
 |---|---|
