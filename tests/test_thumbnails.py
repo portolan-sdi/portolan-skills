@@ -764,3 +764,26 @@ def test_contact_sheet_marks_a_missing_image(tmp_path):
     items = contact_sheet.thumbnails(tmp_path)
     assert [(n, bool(p)) for n, p in items] == [("a", True), ("b", False)]
     assert contact_sheet.sheet(items, 2).getpixel((400, 50)) == (214, 39, 40)
+
+
+def test_geostationary_overview_selection_handles_outside_domain():
+    crs = "+proj=geos +h=35785831 +lon_0=0 +sweep=x +ellps=WGS84 +units=m +no_defs"
+    box = [float(v) for v in (frame.mx(-180), frame.my(-80), frame.mx(180), frame.my(80))]
+    with rasterio.io.MemoryFile() as mem:
+        with mem.open(driver="GTiff", width=100, height=100, count=1, dtype="uint8", crs=crs,
+                      transform=rasterio.transform.from_bounds(-5000000, -5000000, 5000000, 5000000, 100, 100)) as src:
+            src.build_overviews([2, 4], rasterio.enums.Resampling.nearest)
+            assert render_local.overview_index(src, box, 80, 60) in (None, 0, 1)
+
+
+def test_utm_overview_preview_tolerance_only_for_whole_raster():
+    bounds = (500000, 4500000, 500640, 4500640)
+    box = rasterio.warp.transform_bounds("EPSG:32618", "EPSG:3857", *bounds)
+    x0, y0, x1, y1 = box
+    zoomed = (x0 + (x1-x0)/4, y0 + (y1-y0)/4, x1 - (x1-x0)/4, y1 - (y1-y0)/4)
+    with rasterio.io.MemoryFile() as mem:
+        with mem.open(driver="GTiff", width=64, height=64, count=1, dtype="uint8", crs="EPSG:32618",
+                      transform=rasterio.transform.from_bounds(*bounds, 64, 64)) as src:
+            src.build_overviews([2, 4, 8], rasterio.enums.Resampling.nearest)
+            assert render_local.overview_index(src, box, 20, 20) == 1
+            assert render_local.overview_index(src, zoomed, 20, 20) is None

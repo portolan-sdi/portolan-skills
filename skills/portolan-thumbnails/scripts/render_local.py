@@ -127,7 +127,7 @@ def stretch(d, scale, valid):
 
 def overview_index(src, box, width, height):
     """Coarsest available overview that preserves the requested frame resolution."""
-    from rasterio.warp import transform, transform_bounds
+    from rasterio.warp import transform_bounds
 
     overviews = src.overviews(1)
     if not overviews:
@@ -145,26 +145,30 @@ def overview_index(src, box, width, height):
         else:
             left += 360 * round((bounds.left - left) / 360)
             right = left + longitude_width
+    whole = (left <= bounds.left + src.res[0] and right >= bounds.right - src.res[0]
+             and bottom <= bounds.bottom + src.res[1] and top >= bounds.top - src.res[1])
     if src.crs.is_geographic or src.crs.to_epsg() == 3857:
         ratio = min((right - left) / (width * src.res[0]), (top - bottom) / (height * src.res[1]))
-        whole = (left <= bounds.left + src.res[0] and right >= bounds.right - src.res[0]
-                 and bottom <= bounds.bottom + src.res[1] and top >= bounds.top - src.res[1])
-        # A whole-raster card may upsample a stored preview by at most twice.
-        if (whole or full_world) and ratio >= 1:
-            ratio *= 2
     else:
         # A projected envelope can exaggerate the scale where the output grid
         # rotates or contracts. Sample local output-pixel steps in source pixels.
         dx, dy = (box[2] - box[0]) / width, (box[3] - box[1]) / height
         xs, ys = np.meshgrid(np.linspace(box[0], box[2] - dx, 5), np.linspace(box[1], box[3] - dy, 5))
         x, y = xs.ravel(), ys.ravel()
-        u, v = transform("EPSG:3857", src.crs, np.concatenate([x, x + dx, x]), np.concatenate([y, y, y + dy]))
+        from pyproj import Transformer
+        transformer = Transformer.from_crs("EPSG:3857", src.crs, always_xy=True)
+        u, v = transformer.transform(np.concatenate([x, x + dx, x]), np.concatenate([y, y, y + dy]))
         u0, ux, uy = np.split(np.asarray(u) / src.res[0], 3)
         v0, vx, vy = np.split(np.asarray(v) / src.res[1], 3)
-        jacobian = np.stack([ux - u0, uy - u0, vx - v0, vy - v0], axis=-1).reshape(-1, 2, 2)
-        if not np.isfinite(jacobian).all():
+        finite = np.isfinite([u0, v0, ux, vx, uy, vy]).all(axis=0)
+        if not finite.any():
             return None
+        jacobian = np.stack([ux[finite] - u0[finite], uy[finite] - u0[finite],
+                             vx[finite] - v0[finite], vy[finite] - v0[finite]], axis=-1).reshape(-1, 2, 2)
         ratio = np.linalg.svd(jacobian, compute_uv=False).min()
+    # A whole-raster card may upsample a stored preview by at most twice.
+    if (whole or full_world) and ratio >= 1:
+        ratio *= 2
     usable = [i for i, factor in enumerate(overviews) if factor <= ratio]
     return usable[-1] if usable else None
 
