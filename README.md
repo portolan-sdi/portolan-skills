@@ -1,6 +1,6 @@
 # Portolan skills
 
-[Overview](#overview) · [Quickstart](#quickstart) · [Installation](#installation) · [Skills](#skills) · [Evaluations](#evaluations)
+[Overview](#overview) · [Quickstart](#quickstart) · [Installation](#installation) · [Skills](#skills) · [Development](#development) · [Evaluations](#evaluations)
 
 ## Overview
 
@@ -8,7 +8,7 @@ This repository gives your coding agent workflows for building, publishing, revi
 
 The skills cover data conversion, metadata research, Git-backed catalogs, map thumbnails, Source Cooperative uploads, catalog reviews, and data analysis. Each directory in [`skills/`](skills/) contains a `SKILL.md` file. Some also include scripts and reference material. They follow the [Agent Skills format](https://agentskills.io/), with installation options for Claude Code, Codex, Gemini CLI, and other agents.
 
-[`evals/`](evals/README.md) contains the catalog-grader evaluation suite. [`pins.toml`](pins.toml) records the upstream versions the skills describe, and [`scripts/check_drift.py`](scripts/check_drift.py) checks their commands and specification references against those versions. Catalog requirements come from the [Portolan specification](https://github.com/portolan-sdi/portolan-spec).
+[`evals/`](evals/README.md) describes the evaluation suites for the skills. [`pins.toml`](pins.toml) records the upstream versions the skills describe, and [`scripts/check_drift.py`](scripts/check_drift.py) checks their commands and specification references against those versions. Catalog requirements come from the [Portolan specification](https://github.com/portolan-sdi/portolan-spec).
 
 ## Quickstart
 
@@ -64,7 +64,7 @@ Choose the instructions for your agent. Copy whole skill directories so the agen
 
 For Claude Code, use the plugin commands in the [quickstart](#quickstart), then start a new session. Skills use the `portolan:` prefix: `/portolan:portolan-bootstrap` builds a catalog, and `/portolan:reading-portolan` helps you use one.
 
-Each commit to this repository is an update. To get the latest skills, refresh the marketplace, update the plugin, and then restart Claude Code:
+Each commit to `main` is an update. See the [changelog](CHANGELOG.md) for recent changes. To get the latest skills, refresh the marketplace, update the plugin, and then restart Claude Code:
 
 ```bash
 claude plugin marketplace update portolan-skills
@@ -130,17 +130,21 @@ If your agent supports Agent Skills, install the skill directories in its docume
 | [`sourcecoop`](skills/sourcecoop/SKILL.md) | Publish a Portolan catalog on Source Cooperative. |
 <!-- END GENERATED: skills -->
 
+## Development
+
+Follow the organization's [contributing guide](https://github.com/portolan-sdi/portolan-ops/blob/main/policies/CONTRIBUTING.md) and the [local development instructions](AGENTS.md#local-development) to install the pinned test dependencies and run the checks before submitting a change.
+
 ## Evaluations
 
 Use these evals with the workflow in [Automating eval design and hillclimbing with Claude](https://claude.dev/blog/automating-eval-design-and-hillclimbing/). Measure a baseline, change a skill, and compare the results. The goal is to build evaluations for every skill and improve both the skills and their evaluations over time.
 
-The current suite covers `catalog-grader`. The [catalog-grader eval](evals/catalog-grader/README.md) tests the skill against saved catalog facts and maintainer-approved expected results. Scorer tests run without model calls:
+There are three suites in the [evaluation guide](evals/README.md). The [catalog-grader suite](evals/catalog-grader/README.md) tests grading against saved catalog facts and maintainer-approved expected results. The [bootstrap suite](evals/bootstrap/README.md) tests building catalogs and enriching metadata. The [reading suite](evals/reading/README.md) tests queries and analysis. Scorer tests run without model calls:
 
 ```bash
 node --test evals/*/*.test.mjs
 ```
 
-For a full evaluation, you need Node.js 20 or later, uv, and authenticated Claude Code 2.1.300 or later. Each case starts a paid Claude Code session. Follow the [eval authentication instructions](evals/catalog-grader/README.md#run) before running these commands from this repository's root:
+For a full catalog-grader evaluation, you need Node.js 20 or later, uv, and authenticated Claude Code 2.1.300 or later. Each case starts a paid Claude Code session. Follow the [eval authentication instructions](evals/catalog-grader/README.md#run) before running these commands from this repository's root:
 
 1. Download the frozen inputs and run the unchanged skill as a baseline:
 
@@ -168,8 +172,6 @@ For a full evaluation, you need Node.js 20 or later, uv, and authenticated Claud
    Open `.claude/hillclimb/catalog-grader/report.html` to compare the results. Include both summaries in your pull request's **Verification** section.
 
 You can also run the [Eval catalog-grader workflow](https://github.com/portolan-sdi/portolan-skills/actions/workflows/eval-catalog-grader.yml), which uploads the results as an artifact. See the [evaluation guide](evals/README.md) for frozen input releases and changes to expected results.
-
-Before submitting a change, run the checks that [`AGENTS.md`](AGENTS.md#skills-track-pinned-upstreams) lists.
 
 ## License
 
