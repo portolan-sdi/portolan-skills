@@ -130,7 +130,9 @@ def raster(path, coll, key, frame, W, H):
     from rasterio.enums import ColorInterp, Resampling
     from rasterio.transform import from_bounds
     from rasterio.vrt import WarpedVRT
+    from rasterio.warp import transform_bounds
 
+    box = [float(v) for v in (mx(frame[0]), my(frame[1]), mx(frame[2]), my(frame[3]))]
     with ExitStack() as stack:
         src = stack.enter_context(rasterio.open(path))
         try:
@@ -140,11 +142,15 @@ def raster(path, coll, key, frame, W, H):
         kind, how, bidx, nodata = raster_plan(coll, key, palette, src.count)
         overviews = src.overviews(1)
         if overviews:
-            # Open the coarsest overview itself, so the warp cannot read full-resolution blocks.
-            src = stack.enter_context(rasterio.open(path, overview_level=len(overviews) - 1))
+            # Choose the coarsest overview that supplies the requested resolution.
+            # Opening it explicitly prevents the warp from reading full-resolution blocks.
+            left, bottom, right, top = transform_bounds("EPSG:3857", src.crs, *box)
+            ratio = min((right - left) / (W * src.res[0]), (top - bottom) / (H * src.res[1]))
+            usable = [i for i, factor in enumerate(overviews) if factor <= ratio]
+            if usable:
+                src = stack.enter_context(rasterio.open(path, overview_level=usable[-1]))
         # Mixing two class codes gives a third class that is not there.
         method = Resampling.nearest if kind in ("classes", "intervals") else Resampling.bilinear
-        box = [float(v) for v in (mx(frame[0]), my(frame[1]), mx(frame[2]), my(frame[3]))]
         opts = {} if src.nodata is not None or ColorInterp.alpha in src.colorinterp else {"add_alpha": True}
         with WarpedVRT(src, crs="EPSG:3857", transform=from_bounds(*box, W, H),
                        width=W, height=H, resampling=method, **opts) as vrt:
