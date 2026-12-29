@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml>=6"]
+# ///
+"""Stop a publish when a collection has no settled redistribution decision.
+
+usage: check_rights.py CATALOG_DIR [--public-base URL]
+
+Reads the `rights` block in .portolan/metadata.yaml beside each
+collection.json. Reports a problem when the block is missing or incomplete, when
+its status is unresolved, or when its decision does not allow the files that
+the collection hosts. The fields are described in reference/rights.md.
+
+A file counts as hosted when its href is relative or starts with the public
+URL of the catalog. The script reads that URL from the root `self` link.
+Pass --public-base when the catalog has no `self` link.
+
+exit: 0 every collection is settled, 1 problems found, 2 no collection found
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import yaml
+
+STATUSES = ("explicit", "inferred", "unresolved", "publisher-confirmed")
+DECISIONS = ("allowed", "conditional", "not-allowed", "linked-only")
+SCOPES = ("portal", "dataset", "service")
+# Files that the catalog's own authors make. Hosting them republishes no data.
+OWN_ROLES = {"thumbnail", "style", "metadata"}
+
+
+def is_hosted(href: str, base: str | None) -> bool:
+    if not urlsplit(href).scheme:
+        return True
+    return bool(base) and href.startswith(base)
+
+
+def hosted_files(collection_file: Path, base: str | None) -> list[str]:
+    """Names of the data files that this collection and its items host."""
+    folder = collection_file.parent
+    nested = {p.parent for p in folder.rglob("collection.json")} - {folder}
+    found = []
+    for path in sorted(folder.rglob("*.json")):
+        if any(n in path.parents for n in nested) or ".portolan" in path.parts:
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if not isinstance(doc, dict) or doc.get("type") not in ("Collection", "Feature"):
+            continue
+        for asset in (doc.get("assets") or {}).values():
+            roles = set(asset.get("roles") or [])
+            if roles and roles <= OWN_ROLES:
+                continue
+            if is_hosted(asset.get("href", ""), base):
+                found.append(asset["href"])
+    return found
+
+
+def check(rights: object, hosted: list[str]) -> list[str]:
+    if not rights:
+        return ["no `rights` block in .portolan/metadata.yaml"]
+    if not isinstance(rights, dict):
+        return ["`rights` must be a mapping"]
+    problems = []
+    status = rights.get("status")
+    if status == "unresolved":
+        problems.append("status is unresolved")
+    elif status not in STATUSES:
+        problems.append(f"status must be one of {', '.join(STATUSES)}, not {status!r}")
+
+    statements = [s for s in rights.get("statements") or [] if isinstance(s, dict)]
+    if not statements:
+        problems.append("no statement is recorded")
+    for i, s in enumerate(statements, 1):
+        missing = [k for k in ("url", "text", "said_by", "seen") if not s.get(k)]
+        if missing:
+            problems.append(f"statement {i} has no {', '.join(missing)}")
+        if s.get("covers") not in SCOPES:
+            problems.append(f"statement {i}: covers must be one of {', '.join(SCOPES)}")
+    if status == "explicit" and not any(s.get("covers") == "dataset" for s in statements):
+        problems.append("status is explicit, but no statement covers the dataset")
+
+    decision = rights.get("redistribution") or {}
+    if not isinstance(decision, dict) or not decision.get("decision"):
+        return [*problems, "the redistribution decision is missing"]
+    value = decision["decision"]
+    if value not in DECISIONS:
+        problems.append(f"decision must be one of {', '.join(DECISIONS)}, not {value!r}")
+    if value in ("not-allowed", "linked-only") and hosted:
+        shown = ", ".join(hosted[:3]) + (f" and {len(hosted) - 3} more" if len(hosted) > 3 else "")
+        problems.append(f"decision is {value}, but the collection hosts {shown}")
+    if value == "conditional" and not decision.get("conditions"):
+        problems.append("decision is conditional, but no conditions are recorded")
+    missing = [k for k in ("basis", "decided_by", "decided_on") if not decision.get(k)]
+    if missing:
+        problems.append(f"the decision has no {', '.join(missing)}")
+    return problems
+
+
+def public_base(catalog: Path) -> str | None:
+    try:
+        root = json.loads((catalog / "catalog.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for link in root.get("links") or []:
+        if link.get("rel") == "self" and urlsplit(link.get("href", "")).scheme:
+            return link["href"].rsplit("/", 1)[0] + "/"
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("catalog", type=Path)
+    parser.add_argument("--public-base")
+    args = parser.parse_args(argv)
+    base = args.public_base.rstrip("/") + "/" if args.public_base else public_base(args.catalog)
+
+    collections = sorted(args.catalog.rglob("collection.json"))
+    if not collections:
+        print(f"no collection.json under {args.catalog}", file=sys.stderr)
+        return 2
+    failed = 0
+    for path in collections:
+        meta = path.parent / ".portolan" / "metadata.yaml"
+        rights = None
+        problems = []
+        if meta.is_file():
+            try:
+                rights = (yaml.safe_load(meta.read_text(encoding="utf-8")) or {}).get("rights")
+            except (yaml.YAMLError, AttributeError) as exc:
+                problems = [f"cannot read {meta.name}: {exc}"]
+        problems = problems or check(rights, hosted_files(path, base))
+        for problem in problems:
+            print(f"{path.parent.relative_to(args.catalog)}: {problem}")
+        failed += bool(problems)
+    print(f"{len(collections) - failed} of {len(collections)} collections are settled")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
