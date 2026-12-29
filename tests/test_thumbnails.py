@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -104,12 +109,44 @@ def test_a_bbox_over_the_antimeridian_stays_small():
     assert w < 177 and 182 < e < 190
 
 
+def points(lon, lat=None):
+    lat = np.zeros(len(lon)) if lat is None else lat
+    return np.stack([lon, lat, lon, lat])
+
+
+def boxes(*rows):
+    return np.array(rows, float).T
+
+
+def holds(outer, inner):
+    return outer[0] <= inner[0] and outer[1] <= inner[1] and outer[2] >= inner[2] and outer[3] >= inner[3]
+
+
+def test_a_few_large_features_stay_whole():
+    """The middles of 12 provinces lie far inside their outlines."""
+    rows = [(x, y, x + 1.2, y + 1.2) for x in range(4) for y in range(3)] + [(3.4, -0.8, 3.8, 0.1)]
+    assert holds(frame.trimmed(boxes(*rows)), (0, -0.8, 4.2, 3.2))
+
+
+def test_one_far_feature_of_many_does_not_decide_the_frame():
+    rng = np.random.default_rng(1)
+    b = points(np.append(rng.uniform(0, 1, 500), 90.0), np.append(rng.uniform(0, 1, 500), 40.0))
+    assert frame.trimmed(b)[2] < 2
+
+
+def test_a_window_is_not_smaller_than_its_features():
+    b = boxes((0, 0, 1, 1), (1, 0, 2, 1))
+    zoom = frame.zoom_of(frame.full((0, 0, 1, 1), 0), 1024)
+    assert frame.dense_windows(b, zoom + 1, 1024, 1) == []
+    assert len(frame.dense_windows(b, zoom - 0.1, 1024, 1)) == 1
+
+
 def test_unwrap_moves_the_smaller_side():
     lon = np.array([177.0, 178.0, 179.0, -179.0])
-    assert frame.unwrap(lon).tolist() == [177, 178, 179, 181]
+    assert frame.unwrap(points(lon))[0].tolist() == [177, 178, 179, 181]
     # Most of the United States is west of Greenwich. The Aleutians cross 180.
-    assert frame.unwrap(np.array([-120.0, -90.0, -179.0, 179.0])).tolist() == [-120, -90, -179, -181]
-    world = np.array([-170.0, -100.0, 0.0, 100.0, 170.0])
+    assert frame.unwrap(points(np.array([-120.0, -90.0, -179.0, 179.0])))[2].tolist() == [-120, -90, -179, -181]
+    world = points(np.array([-170.0, -100.0, 0.0, 100.0, 170.0]))
     assert frame.unwrap(world) is world
 
 
@@ -117,18 +154,29 @@ def test_ranked_windows_show_different_places():
     rng = np.random.default_rng(1)
     lon = np.concatenate([rng.normal(10, 0.002, 500), rng.normal(20, 0.002, 200), rng.normal(30, 0.002, 50)])
     lat = np.zeros(len(lon))
-    got = frame.dense_windows(lon, lat, 12, 1024, 3)
+    got = frame.dense_windows(points(lon, lat), 12, 1024, 3)
     assert [round((f[0] + f[2]) / 2) for f, _ in got] == [10, 20, 30]
     assert [n for _, n in got] == [500, 200, 50]
 
 
 def test_exclude_box():
-    lon, lat = frame.outside(np.array([1.0, 29.8]), np.array([1.0, 9.3]), [(29.6, 9.0, 30.4, 9.5)])
-    assert lon.tolist() == [1.0]
+    left = frame.outside(points(np.array([1.0, 29.8]), np.array([1.0, 9.3])), [(29.6, 9.0, 30.4, 9.5)])
+    assert left[0].tolist() == [1.0]
 
 
 def test_window_zoom_round_trip():
     assert frame.zoom_of(frame.window(-60.5, -33.9, 15, 1024), 1024) == pytest.approx(15)
+
+
+@pytest.mark.parametrize("bbox", [(4.7, 52.3, 5.1, 52.45), (177, -19, 184, -15), (-60.501, -33.9, -60.5, -33.8999)])
+def test_a_recorded_frame_repeats(bbox):
+    """--bbox adds no margin, so the bbox of framing.tsv gives the same frame."""
+    first = frame.full(bbox, margin=0)
+    again = first
+    for _ in range(5):
+        again = frame.full(tuple(round(v, 6) for v in again), margin=0)
+    assert again == pytest.approx(first, abs=3e-6)
+    assert first[0] == pytest.approx(bbox[0]) or first[1] == pytest.approx(bbox[1])
 
 
 # --- styles for chiitiler ---------------------------------------------------
@@ -158,6 +206,25 @@ def test_labels_are_above_the_data(tmp_path):
 def test_collection_labels_need_a_glyphs_url(tmp_path):
     out, _ = buildstyle.build(*styled(tmp_path), None)
     assert [l["id"] for l in out["layers"]] == ["background", "f"]
+
+
+def test_the_background_of_a_collection_style_is_left_out(tmp_path):
+    """Two layers with one id make chiitiler refuse the style. An opaque one hides the basemap."""
+    style, path, main = styled(tmp_path)
+    for name in ("background", "paper"):
+        style["layers"].insert(0, {"id": name, "type": "background", "paint": {"background-color": "#ff0000"}})
+    out, background = buildstyle.build(style, path, main, BASE)
+    assert [l["id"] for l in out["layers"] if l["type"] == "background"] == ["background"]
+    assert out["layers"][0] == buildstyle.WHITE == background["layers"][0]
+
+
+def test_a_photo_under_the_data_is_not_data(tmp_path):
+    style, path, main = styled(tmp_path)
+    style["sources"]["photo"] = {"type": "raster", "tiles": ["https://x/{z}/{x}/{y}.png"]}
+    style["layers"].insert(0, {"id": "p", "type": "raster", "source": "photo"})
+    out, background = buildstyle.build(style, path, main, None)
+    assert [l["id"] for l in out["layers"]] == ["background", "p", "f"]
+    assert [l["id"] for l in background["layers"]] == ["background", "p"] and "photo" in background["sources"]
 
 
 def test_no_null_sprite_or_glyphs(tmp_path):
@@ -313,15 +380,15 @@ def test_a_projected_parquet_lands_in_the_right_place(tmp_path):
     assert pixel(im, 0.5, 0.5, F) == (255, 0, 0, 255)
     assert pixel(im, 2.5, 0.5, F) == (0, 255, 0, 255)
     assert pixel(im, 1.5, 0.5, F)[3] == 0
-    lon, lat = frame.parquet_positions(str(p))
-    assert lon.tolist() == pytest.approx([0.5, 2.5])
+    w, south, e, n = frame.parquet_boxes(str(p))
+    assert (w.tolist(), e.tolist()) == (pytest.approx([0, 2]), pytest.approx([1, 3]))
+    assert (south.tolist(), n.tolist()) == (pytest.approx([0, 0], abs=1e-9), pytest.approx([1, 1]))
 
 
 def test_a_frame_over_the_antimeridian_shows_both_sides(tmp_path):
     from shapely.geometry import box
     p = parquet(tmp_path / "a.parquet", [box(177, -2, 178, 2), box(-178, -2, -177, 2)])
-    lon = frame.unwrap(frame.parquet_positions(str(p))[0])
-    f = frame.trimmed(lon, np.array([-1.0, 1.0]))
+    f = frame.trimmed(frame.unwrap(frame.parquet_boxes(str(p))))
     im = render_local.draw(vector_info(p), {}, f, 300)
     assert pixel(im, 177.5, 0, f)[3] > 0 and pixel(im, 182.5, 0, f)[3] > 0
     assert pixel(im, 180, 0, f)[3] == 0
@@ -341,6 +408,18 @@ def test_footprints_in_a_file_with_nested_columns(tmp_path):
     gpd.GeoDataFrame({"links": [[{"rel": "self"}, {"rel": "root"}]], "assets": [{"data": {"href": "a.tif"}}]},
                      geometry=[box(0, 0, 3, 2)], crs="OGC:CRS84").to_parquet(p)
     assert pixel(render_local.draw(vector_info(p), {}, F, 300), 1, 1, F)[3] > 0
+
+
+def test_class_codes_are_not_mixed(tmp_path):
+    """A class table in STAC only: a mean of the codes 1 and 9 would be the class 5."""
+    a = np.ones((1, 41, 61), "uint8")
+    a[0, :, ::2] = 9
+    colours = {1: "ff0000", 5: "00ff00", 9: "0000ff"}
+    asset = {"classification:classes": [{"value": v, "color_hint": c} for v, c in colours.items()]}
+    im = cog(tmp_path, a, asset)
+    assert {c for _, c in im.getcolors() if c[3]} == {(255, 0, 0, 255), (0, 0, 255, 255)}
+    im = cog(tmp_path, a, renders={"r": {"assets": ["data"], "colormap": [[[0, 4], [1, 1, 1]], [[4, 6], [2, 2, 2]], [[6, 10], [3, 3, 3]]]}})
+    assert {c for _, c in im.getcolors() if c[3]} == {(1, 1, 1, 255), (3, 3, 3, 255)}
 
 
 # --- the gate and the record -------------------------------------------------
@@ -372,6 +451,8 @@ def test_a_run_writes_the_thumbnail_and_one_record_row(tmp_path, capsys):
     assert out["gate"] == "PASS" and Image.open(c / "t.png").width == 300
     head, row = (tmp_path / ".portolan" / "framing.tsv").read_text().splitlines()
     assert head.split("\t")[0] == "collection"
+    got = dict(zip(head.split("\t"), row.split("\t")))
+    assert [float(v) for v in got["center"].split(",")] == pytest.approx([1.5, 1], abs=0.01) and got["rank"] == ""
     assert row.split("\t")[0] == "topic/c" and row.split("\t")[-1] == "pending"
 
 
@@ -406,6 +487,169 @@ def test_labels_and_then_the_basemap_are_dropped_when_a_host_is_down(tmp_path, m
     monkeypatch.setattr(render, "chiitiler", server(lambda d: "basemap:p" in d["sources"]))
     job.draw(F, 100)
     assert (job.base, job.labels) == (None, True) and "on white" in job.note
+
+
+class Scores:
+    """A job whose frames have the shares of data in `shares`, by frame name."""
+    def __init__(self, shares):
+        self.shares, self.info, self.tried = shares, {"bbox": (0, 0, 1, 1), "source": "geoparquet"}, []
+
+    def score(self, f):
+        self.tried.append(f)
+        return self.shares[len(self.tried) - 1]
+
+
+@pytest.mark.parametrize("shares,want", [
+    ([0.049, 0.05, 0.9], "b"),        # the first with 5% ends the search
+    ([0.01, 0.03, 0.02], "b"),        # no frame has 5%, so the best one
+    ([0.01, 0.99, 0.04], "c"),        # a frame that is almost all data shows no shape
+    ([0.99, 1.0, 0.98], "c"),         # nothing else is left
+])
+def test_the_search_stops_at_the_first_good_frame(monkeypatch, shares, want):
+    monkeypatch.setattr(render, "candidates", lambda *a: [(n, (0, 0, 1, 1)) for n in "abc"])
+    job = Scores(shares)
+    assert render.search(job, None, 1024, "search", 0)[0] == want
+    assert len(job.tried) == (2 if shares[1] == 0.05 else 3)
+
+
+@pytest.mark.parametrize("features,want", [(9, "a"), (2, "c")])
+def test_a_full_window_needs_several_features(monkeypatch, features, want):
+    monkeypatch.setattr(render, "candidates", lambda *a: [(n, (0, 0, 1, 1)) for n in "abc"])
+    pos = boxes(*[(0.1 * i, 0, 0.1 * i + 0.1, 1) for i in range(features)])
+    assert render.search(Scores([1.0, 0.99, 0.5]), pos, 1024, "window", 0)[0] == want
+
+
+def test_the_search_does_not_zoom_into_one_feature(tmp_path, capsys):
+    """Thin outlines cover little of any frame, until the frame is inside the line."""
+    from shapely.geometry import box
+    (tmp_path / ".portolan").mkdir()
+    c = collection(tmp_path / "c", {"data": {"href": "./a.parquet", "type": PARQUET, "roles": ["data"]}}, bbox=(0, 0, 60, 40))
+    parquet(c / "a.parquet", [box(10, 10, 11, 12), box(40, 20, 41, 21)])
+    for args in ([], ["--window"]):
+        assert render.main([str(c), "--basemap", "none", "--size", "300", *args]) == 0
+        out = json.loads(capsys.readouterr().out)
+        f = [float(v) for v in out["bbox"].split(",")]
+        assert out["changed"] < 0.95
+        assert holds(f, (10, 10, 11, 12)) or holds(f, (40, 20, 41, 21))
+
+
+def test_a_window_on_parcels_may_be_all_data(tmp_path, capsys):
+    from shapely.geometry import box
+    c = collection(tmp_path / "c", {"data": {"href": "./a.parquet", "type": PARQUET, "roles": ["data"]}}, bbox=(0, 0, 3, 3))
+    parquet(c / "a.parquet", [box(x / 10, y / 10, x / 10 + .1, y / 10 + .1) for x in range(30) for y in range(30)])
+    assert render.main([str(c), "--basemap", "none", "--size", "300", "--window"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["frame"].startswith("z") and out["changed"] > 0.8
+
+
+def test_data_option_shows_the_whole_file(tmp_path, capsys):
+    from shapely.geometry import box
+    c = collection(tmp_path / "c", {"data": {"href": "./x.parquet", "type": PARQUET, "roles": ["data"]}}, bbox=(-90, -40, 90, 40))
+    p = parquet(tmp_path / "part.parquet", [box(0, 0, 10, 2), box(4, -8, 5, 0)])
+    assert render.main([str(c), "--basemap", "none", "--size", "300", "--full", "--data", str(p)]) == 0
+    assert holds([float(v) for v in json.loads(capsys.readouterr().out)["bbox"].split(",")], (0, -8, 10, 2))
+
+
+def test_a_local_source_needs_no_server(tmp_path, monkeypatch, capsys):
+    c = raster_collection(tmp_path)
+    monkeypatch.setattr(buildstyle, "load_basemap", lambda *a: {**BASE, "name": "b"})
+
+    def down(*a, **k):
+        raise render.RenderError("no answer from chiitiler on port 1")
+
+    monkeypatch.setattr(render, "chiitiler", down)
+    assert render.main([str(c), "--size", "300"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["gate"], out["basemap"]) == ("PASS", "none")
+    assert "on white" in out["note"] and "start_server.sh" in out["note"]
+
+
+def test_a_basemap_that_does_not_load_is_in_the_note(tmp_path, monkeypatch, capsys):
+    c = raster_collection(tmp_path)
+
+    def refuse(*a):
+        raise buildstyle.BasemapError("HTTP 404")
+
+    monkeypatch.setattr(buildstyle, "load_basemap", refuse)
+    assert render.main([str(c), "--size", "300"]) == 0
+    note = json.loads(capsys.readouterr().out)["note"]
+    assert "on white" in note and "HTTP 404" in note
+
+
+def test_a_failed_render_exits_with_an_error(tmp_path, monkeypatch):
+    style, path, archive = styled(tmp_path)
+    c = collection(tmp_path, {"s": {"href": "./styles/s.json", "roles": ["style", "default"]}},
+                   [{"rel": "pmtiles", "href": "./a.pmtiles"}])
+    (c / "styles").mkdir()
+    Path(path).write_text(json.dumps(style))
+    (c / "t.png").write_bytes(b"old")
+
+    def broken(*a, **k):
+        raise render.RenderError("HTTP 500")
+
+    monkeypatch.setattr(render, "chiitiler", broken)
+    with pytest.raises(SystemExit) as e:
+        render.main([str(c), "--basemap", "none", "--full"])
+    # Python prints a text and exits with 1.
+    assert isinstance(e.value.code, str) and "HTTP 500" in e.value.code
+    assert (c / "t.png").read_bytes() == b"old"
+
+
+def test_the_palette_of_the_file_is_in_the_note(tmp_path, capsys):
+    c = collection(tmp_path / "c", {"data": {"href": "./a.tif", "type": COG, "roles": ["data"]}})
+    tif(c / "a.tif", halves(1, 2), palette={1: (255, 0, 0, 255), 2: (0, 0, 255, 255)})
+    assert render.main([str(c), "--basemap", "none", "--size", "300"]) == 0
+    assert "portolan-browser does not read it" in json.loads(capsys.readouterr().out)["note"]
+
+
+def test_a_thumbnail_outside_the_catalog_is_refused(tmp_path):
+    root = tmp_path / "catalog"
+    c = collection(root / "topic" / "c", {"data": {"href": "./a.tif", "type": COG, "roles": ["data"]}})
+    tif(c / "a.tif", halves(10, 200))
+    for d in (root, root / "topic"):
+        (d / "catalog.json").write_text("{}")
+    doc = json.loads((c / "collection.json").read_text())
+    for href, inside in (("../../shared/t.png", True), ("../../../outside.png", False), ("/tmp/outside.png", False)):
+        doc["assets"]["thumbnail"]["href"] = href
+        (c / "collection.json").write_text(json.dumps(doc))
+        if inside:
+            assert read_collection.read(c)["thumbnail"] == str(root / "shared" / "t.png")
+        else:
+            with pytest.raises(SystemExit, match="outside the catalog"):
+                render.main([str(c), "--basemap", "none"])
+    os.symlink(tmp_path, c / "link")
+    doc["assets"]["thumbnail"]["href"] = "./link/outside.png"
+    (c / "collection.json").write_text(json.dumps(doc))
+    with pytest.raises(SystemExit, match="outside the catalog"):
+        read_collection.read(c)
+
+
+def test_the_server_answers_this_machine_only(tmp_path):
+    """The start script, with a stand-in for chiitiler that listens as chiitiler 2.1.1 does."""
+    if not shutil.which("node"):
+        pytest.skip("no node")
+    stub = tmp_path / "node_modules" / ".bin" / "chiitiler"
+    stub.parent.mkdir(parents=True)
+    stub.write_text("""#!/usr/bin/env node
+        const s = require('node:http').createServer((q, r) => r.end('OK'));
+        s.listen(Number(process.env.CHIITILER_PORT), undefined, () => {});""")
+    stub.chmod(0o755)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    out = subprocess.run(["bash", str(ROOT / "skills/portolan-thumbnails/scripts/start_server.sh")],
+                         env={**os.environ, "PORT": str(port), "CHIITILER_DIR": str(tmp_path), "LOG": str(tmp_path / "log")},
+                         check=True, capture_output=True, text=True).stdout
+    try:
+        socket.create_connection(("127.0.0.1", port), 5).close()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # sends nothing; it gives the address of this machine
+            own = s.getsockname()[0]
+        for address in {own, "127.0.0.2"}:
+            with pytest.raises(OSError):
+                socket.create_connection((address, port), 5).close()
+    finally:
+        os.kill(int(out.split("pid=")[1].split()[0]), signal.SIGTERM)
 
 
 def test_max_bytes_lowers_the_quality():

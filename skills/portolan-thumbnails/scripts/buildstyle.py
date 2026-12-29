@@ -7,7 +7,7 @@ style fragment. `build` puts a collection's style over it.
 import hashlib, json, os, re, struct, urllib.request
 
 SERVICE = "https://tiles.portolan-sdi.org/basemaps"
-DEFAULT_BASEMAP = "portolan-positron"
+DEFAULT_BASEMAP = "portolan-paper"
 AGENT = "portolan-thumbnails (+https://github.com/portolan-sdi/portolan-skills)"
 WHITE = {"id": "background", "type": "background",
          "paint": {"background-color": "#ffffff"}}
@@ -112,7 +112,7 @@ def basemap_parts(base):
     for layer in base["layers"]:
         layer = {**layer, "id": "basemap:" + layer["id"]}
         # chiitiler 2.1.1 draws some dashed lines in solid black at zooms
-        # between two whole numbers, such as the tunnel casings of the default.
+        # between two whole numbers, such as the tunnel casings of Paper and Positron.
         layer["paint"] = {k: v for k, v in layer.get("paint", {}).items() if k != "line-dasharray"}
         if "source" in layer:
             layer["source"] = "basemap:" + layer["source"]
@@ -143,12 +143,18 @@ def build(style, style_path, archive, base, labels=True):
 
     From bottom to top: white, the basemap, the data, the basemap's labels, the
     collection's labels. MapLibre places the top labels first, so the
-    collection's own names win a collision.
+    collection's own names win a collision. The collection's background layers
+    are left out, because they hide the basemap. Its raster layers are in both
+    styles, because a photo under the data does not show that the data draws.
     """
     sources, under, place_names = basemap_parts(base)
-    data, own_names = [], []
+    data, own_names, photos = [], [], []
     has_glyphs = bool(style.get("glyphs"))
     for layer in style.get("layers", []):
+        if layer["type"] == "background":
+            continue
+        if layer["type"] == "raster":
+            photos.append(layer)
         if layer["type"] != "symbol":
             data.append(layer)
         elif labels and has_glyphs:
@@ -166,9 +172,10 @@ def build(style, style_path, archive, base, labels=True):
     if labels and sprite:
         top["sprite"] = sprite
 
-    background = {**top, "layers": top["layers"] + place_names}
     own = {k: local_source(s, style_path, archive) if s.get("type", "vector") == "vector" else s
            for k, s in style.get("sources", {}).items()}
+    under_data = {k: own[k] for k in dict.fromkeys(l["source"] for l in photos) if k in own}
+    background = {**top, "sources": {**sources, **under_data}, "layers": top["layers"] + photos + place_names}
     render = {**top, "sources": {**sources, **own},
               "layers": top["layers"] + data + place_names + own_names}
     return render, background

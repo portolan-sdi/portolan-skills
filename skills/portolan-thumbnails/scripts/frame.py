@@ -3,7 +3,8 @@
 
 A module, not a command. A frame is (west, south, east, north) in degrees. Its
 aspect is 3:2 in Web Mercator, the shape of the browser card. West and east can
-pass 180 degrees, so one frame can cross the antimeridian.
+pass 180 degrees, so one frame can cross the antimeridian. Features are an
+array of four rows, west, south, east and north, with one column for each.
 """
 import glob, json, math, os
 
@@ -46,16 +47,22 @@ def _shape(cx, cy, w, h):
     return inv_mx(cx - w / 2), inv_my(cy - h / 2), inv_mx(cx + w / 2), inv_my(cy + h / 2)
 
 
-def full(bbox):
-    """The frame that holds a whole bbox, with a margin on each side."""
+def full(bbox, margin=MARGIN):
+    """The frame that holds a whole bbox. The margin is a share of the size, on each side."""
     w, s, e, n = bbox if len(bbox) == 4 else (bbox[0], bbox[1], bbox[3], bbox[4])
     if e < w:  # STAC writes a bbox that crosses the antimeridian this way
         e += 360
     x0, x1, y0, y1 = (float(v) for v in (mx(w), mx(e), my(s), my(n)))
-    # One point has no size. Show 1 km around it.
+    # One point has no size. Show 1 km around it. A frame that the user gives stays as it is.
+    least = 1000.0 if margin else 1.0
     return _shape((x0 + x1) / 2, (y0 + y1) / 2,
-                  max((x1 - x0) * (1 + 2 * MARGIN), 1000.0),
-                  max((y1 - y0) * (1 + 2 * MARGIN), 1000.0 / ASPECT))
+                  max((x1 - x0) * (1 + 2 * margin), least),
+                  max((y1 - y0) * (1 + 2 * margin), least / ASPECT))
+
+
+def center(frame):
+    """Longitude and latitude of the middle of a frame."""
+    return (frame[0] + frame[2]) / 2, inv_my((my(frame[1]) + my(frame[3])) / 2)
 
 
 def window(lon, lat, zoom, size):
@@ -64,40 +71,50 @@ def window(lon, lat, zoom, size):
     return _shape(float(mx(lon)), float(my(lat)), w, w / ASPECT)
 
 
-def unwrap(lon):
+def middles(b):
+    return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+
+
+def unwrap(b):
     """Shift longitudes so that the widest empty gap is outside the data.
 
     Fiji is at 177 and at -179. After this step it is at 177 and 181. Data that
     covers more than half of the world stays as it is.
     """
+    lon, _ = middles(b)
     s = np.sort(np.unique(np.round(lon, 3)))
     if len(s) < 2 or s[-1] - s[0] <= 180:
-        return lon
+        return b
     gaps = np.diff(s)
     i = int(np.argmax(gaps))
     if gaps[i] < 180:
-        return lon
+        return b
     east, west = lon > s[i], lon <= s[i]
     # Move the smaller side, so most of the data keeps its own longitudes.
-    if east.sum() >= west.sum():
-        return np.where(west, lon + 360, lon)
-    return np.where(east, lon - 360, lon)
+    turn = np.where(west, 360, 0) if east.sum() >= west.sum() else np.where(east, -360, 0)
+    return np.stack([b[0] + turn, b[1], b[2] + turn, b[3]])
 
 
-def trimmed(lon, lat):
-    """The frame of the middle 98 percent, so one far outlier does not decide it."""
-    w, e = np.quantile(lon, (0.01, 0.99))
-    s, n = np.quantile(lat, (0.01, 0.99))
+def trimmed(b):
+    """The frame without the outer 1 percent on each side, so one far feature does not decide it.
+
+    With fewer than 100 features, it holds all of them.
+    """
+    w, s = (np.quantile(v, 0.01, method="lower") for v in b[:2])
+    e, n = (np.quantile(v, 0.99, method="higher") for v in b[2:])
     return full((float(w), float(s), float(e), float(n)))
 
 
-def dense_windows(lon, lat, zoom, size, count):
+def dense_windows(b, zoom, size, count):
     """Up to `count` frames at a zoom on the densest places, densest first.
 
     No two frames share a centre region, so rank 1 shows another place than
-    rank 0. Returns (frame, number of positions inside).
+    rank 0. A place whose usual feature is larger than the window is left out.
+    Returns (frame, number of features inside).
     """
+    lon, lat = middles(b)
     x, y = mx(lon), my(lat)
+    wide, high = mx(b[2]) - mx(b[0]), my(b[3]) - my(b[1])
     w = WORLD * size / (256 * 2 ** zoom)
     h = w / ASPECT
     cells, n = np.unique(np.stack([np.floor(x / w * 2), np.floor(y / h * 2)]), axis=1, return_counts=True)
@@ -111,18 +128,39 @@ def dense_windows(lon, lat, zoom, size, count):
             continue
         centres.append((cx, cy))
         inside = (abs(x - cx) < w / 2) & (abs(y - cy) < h / 2)
+        if not inside.any() or np.median(wide[inside]) > w or np.median(high[inside]) > h:
+            continue
         out.append((_shape(cx, cy, w, h), int(inside.sum())))
         if len(out) == count:
             break
     return out
 
 
-def outside(lon, lat, boxes):
-    """Drop positions inside any (w, s, e, n) box."""
+def touching(b, frame):
+    """How many features touch a frame."""
+    return int(((b[2] >= frame[0]) & (b[0] <= frame[2]) & (b[3] >= frame[1]) & (b[1] <= frame[3])).sum())
+
+
+def outside(b, areas):
+    """Drop the features whose middle is inside any (w, s, e, n) area."""
+    lon, lat = middles(b)
     keep = np.ones(len(lon), bool)
-    for w, s, e, n in boxes:
+    for w, s, e, n in areas:
         keep &= ~((lon >= w) & (lon <= e) & (lat >= s) & (lat <= n))
-    return lon[keep], lat[keep]
+    return b[:, keep]
+
+
+def to_degrees(crs, x0, y0, x1, y1):
+    """Bounds in a projection as bounds in degrees. Curved edges need more than two corners."""
+    from pyproj import CRS, Transformer
+
+    crs = CRS.from_user_input(crs)
+    if crs.is_geographic:
+        return np.stack([x0, y0, x1, y1]).astype(float)
+    xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+    lon, lat = Transformer.from_crs(crs, "OGC:CRS84", always_xy=True).transform(
+        np.stack([x0, xm, x1, x0, x1, x0, xm, x1]), np.stack([y0, y0, y0, ym, ym, y1, y1, y1]))
+    return np.stack([lon.min(0), lat.min(0), lon.max(0), lat.max(0)])
 
 
 def parquet_files(path):
@@ -140,26 +178,25 @@ def geo_metadata(pf):
     return name, col, col.get("crs", "OGC:CRS84") or "OGC:CRS84"
 
 
-def parquet_positions(path):
-    """Longitude and latitude of the middle of each feature.
+def parquet_boxes(path):
+    """The bounds of each feature, in degrees.
 
     Reads the bbox covering column when the file has one, and the geometry
     otherwise. Reads evenly spaced row groups from a very large dataset.
     """
     import pyarrow.parquet as pq
-    from pyproj import CRS, Transformer
 
     files = parquet_files(path)
     if not files:
         raise SystemExit("no Parquet file at %s" % path)
     total = sum(pq.ParquetFile(f).metadata.num_rows for f in files)
     step = max(1, math.ceil(total / MAX_ROWS))
-    xs, ys, k = [], [], 0
+    out, k = [], 0
     for f in files:
         pf = pq.ParquetFile(f)
         name, col, crs = geo_metadata(pf)
         box = (col.get("covering") or {}).get("bbox")
-        fx, fy = [], []
+        parts = []
         for rg in range(pf.num_row_groups):
             k += 1
             if (k - 1) % step:
@@ -175,33 +212,23 @@ def parquet_positions(path):
                 x0, y0, x1, y1 = shapely.bounds(g).T
             else:
                 raise SystemExit("%s has no GeoParquet metadata" % f)
-            fx.append((x0 + x1) / 2)
-            fy.append((y0 + y1) / 2)
-        if fx:
-            x, y = np.concatenate(fx).astype(float), np.concatenate(fy).astype(float)
-            crs = CRS.from_user_input(crs)
-            if not crs.is_geographic:
-                x, y = Transformer.from_crs(crs, "OGC:CRS84", always_xy=True).transform(x, y)
-            xs.append(x)
-            ys.append(y)
-    x, y = np.concatenate(xs), np.concatenate(ys)
-    ok = np.isfinite(x) & np.isfinite(y)
-    return x[ok], y[ok]
+            parts.append(np.stack([x0, y0, x1, y1]).astype(float))
+        if parts:
+            out.append(to_degrees(crs, *np.concatenate(parts, axis=1)))
+    b = np.concatenate(out, axis=1)
+    return b[:, np.isfinite(b).all(0)]
 
 
-def cog_positions(path):
-    """Longitude and latitude of the valid pixels, from a small overview."""
+def cog_boxes(path):
+    """The bounds of each valid pixel of a small overview, in degrees."""
     import rasterio
-    from rasterio.warp import transform
 
     with rasterio.open(path) as src:
         s = 400 / max(src.width, src.height, 400)
         h, w = max(1, round(src.height * s)), max(1, round(src.width * s))
         rows, cols = np.nonzero(src.dataset_mask(out_shape=(h, w)))
         t = src.transform
-        c, r = (cols + 0.5) * src.width / w, (rows + 0.5) * src.height / h
+        c, r = np.stack([cols, cols + 1]) * src.width / w, np.stack([rows, rows + 1]) * src.height / h
         xs, ys = t.a * c + t.b * r + t.c, t.d * c + t.e * r + t.f
-        lon, lat = transform(src.crs, "OGC:CRS84", xs, ys)
-    lon, lat = np.array(lon), np.array(lat)
-    ok = np.isfinite(lon) & np.isfinite(lat)
-    return lon[ok], lat[ok]
+        b = to_degrees(src.crs, xs.min(0), ys.min(0), xs.max(0), ys.max(0))
+    return b[:, np.isfinite(b).all(0)]

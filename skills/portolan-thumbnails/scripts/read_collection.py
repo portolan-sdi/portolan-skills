@@ -73,6 +73,18 @@ def pick_source(coll):
                      "Pass --data with one item's COG, one partition, or a PMTiles archive")
 
 
+def catalog_root(directory):
+    """The top directory of the catalog that holds a collection."""
+    root = d = os.path.realpath(directory)
+    while d != os.path.dirname(d):
+        if os.path.isdir(os.path.join(d, ".portolan")):
+            return d
+        d = os.path.dirname(d)
+    while os.path.exists(os.path.join(os.path.dirname(root), "catalog.json")) and root != os.path.dirname(root):
+        root = os.path.dirname(root)
+    return root
+
+
 def read(coll_dir, data=None, style=None):
     coll_dir = os.path.abspath(coll_dir)
     with open(os.path.join(coll_dir, "collection.json"), encoding="utf-8") as f:
@@ -103,6 +115,9 @@ def read(coll_dir, data=None, style=None):
     target = resolve(assets[thumb]["href"])
     if target.startswith(REMOTE):
         raise SystemExit("the thumbnail %s is remote; work in a local checkout" % target)
+    root = catalog_root(coll_dir)
+    if os.path.commonpath([root, os.path.realpath(target)]) != root:
+        raise SystemExit("the thumbnail %s is outside the catalog %s; correct its href" % (target, root))
 
     style_key = pick_style(assets, style)
     pm = next((l for l in c.get("links", []) if l.get("rel") == "pmtiles"), {})

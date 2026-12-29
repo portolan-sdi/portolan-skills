@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Install the pinned chiitiler from npm once, then start it detached from this shell.
 # Usage: start_server.sh   (honours PORT, default 13579)
+# Only this machine can reach the server.
 # Exits non-zero with the end of the log when the server does not answer.
 set -euo pipefail
 
 VERSION="${CHIITILER_VERSION:-2.1.1}"
 CHIITILER_DIR="${CHIITILER_DIR:-/tmp/chiitiler-$VERSION}"
 PORT="${PORT:-13579}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 LOG="${LOG:-/tmp/chiitiler-$PORT.log}"
 
 health() {
-    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://localhost:$PORT/health" || true
+    curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 5 "http://127.0.0.1:$PORT/health" || true
 }
 
 if [ "$(health)" = "200" ]; then
@@ -31,7 +33,7 @@ fi
 # NODE_USE_ENV_PROXY makes Node's fetch honour HTTPS_PROXY.
 CHIITILER_PORT="$PORT" CHIITILER_PROCESSES="${CHIITILER_PROCESSES:-1}" \
     NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}" \
-    nohup "$BIN" > "$LOG" 2>&1 < /dev/null &
+    nohup node --require "$HERE/localhost_only.cjs" "$BIN" > "$LOG" 2>&1 < /dev/null &
 PID=$!
 disown
 

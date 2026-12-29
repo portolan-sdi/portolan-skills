@@ -23,9 +23,10 @@ from PIL import Image
 import buildstyle, frame as framing, read_collection, render_local
 
 GOOD = 0.05      # the search stops at the first frame with this share of data
+MOST = 0.95      # above this share a frame shows no shape and no surroundings
 SPARSE = 0.02    # below this share the image needs a careful look
 FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
-COLUMNS = ("collection", "frame", "bbox", "zoom", "changed", "basemap", "renderer", "review")
+COLUMNS = ("collection", "frame", "rank", "center", "bbox", "zoom", "changed", "basemap", "renderer", "review")
 
 
 class RenderError(Exception):
@@ -37,11 +38,12 @@ def chiitiler(style, frame, size, scale=1):
     bbox = ",".join("%.6f" % v for v in frame)
     port = os.environ.get("PORT", "13579")
     ratio = "" if scale == 1 else "@%dx" % scale
-    url = "http://localhost:%s/clip%s.png?bbox=%s&size=%d" % (port, ratio, bbox, size // scale)
+    url = "http://127.0.0.1:%s/clip%s.png?bbox=%s&size=%d" % (port, ratio, bbox, size // scale)
     req = urllib.request.Request(url, json.dumps({"style": style}).encode(),
                                  {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
+        # The server is on this machine, so no proxy may answer for it.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=300) as r:
             return Image.open(io.BytesIO(r.read())).convert("RGBA")
     except urllib.error.HTTPError as e:
         raise RenderError("HTTP %d: %s" % (e.code, e.read(300).decode("utf-8", "replace").strip())) from e
@@ -96,13 +98,22 @@ class Job:
         for base, labels, note in self.attempts():
             try:
                 out = self._draw(frame, size, base, labels)
-                self.base, self.labels, self.note = base, labels, note or self.note
-                return out
             except RenderError as e:
                 first = first or e
-                if "no answer" in str(e):
+                if "no answer" not in str(e):
+                    continue
+                if self.tiles:
                     break
+                # Only the basemap of a COG or GeoParquet file needs the server.
+                base, note = None, "on white, because chiitiler does not run; start_server.sh starts it"
+                out = self._draw(frame, size, base, labels)
+            self.base, self.labels = base, labels
+            self.add_note(note)
+            return out
         raise first
+
+    def add_note(self, text):
+        self.note = "; ".join(x for x in (self.note, text) if x)
 
     def _draw(self, frame, size, base, labels):
         if self.tiles:
@@ -128,25 +139,26 @@ class Job:
     def score(self, frame, size=512):
         """The share of a small image that the data covers, without a basemap."""
         if self.tiles:
-            render, _ = buildstyle.build(self.style(), self.info["style"], self.info["data"], None, False)
+            render, background = buildstyle.build(self.style(), self.info["style"], self.info["data"], None, False)
             image = chiitiler(render, frame, size)
-            return changed_share(image, Image.new("RGB", image.size, "#ffffff"))
+            empty = len(background["layers"]) == 1
+            return changed_share(image, Image.new("RGB", image.size, "#ffffff") if empty else chiitiler(background, frame, size))
         data = render_local.draw(self.info, self.coll, frame, size, self.density)
         return float((np.asarray(data)[..., 3] > 16).mean())
 
 
 def positions(info, exclude):
-    """Feature positions, or None when no local or remote file gives them."""
+    """The bounds of the features, or None when no local or remote file gives them."""
     if info["source"] == "cog":
-        lon, lat = framing.cog_positions(info["data"])
+        b = framing.cog_boxes(info["data"])
     elif info["parquet"]:
         if not info["parquet"].startswith(read_collection.REMOTE) and not os.path.exists(info["parquet"]):
             return None
-        lon, lat = framing.parquet_positions(info["parquet"])
+        b = framing.parquet_boxes(info["parquet"])
     else:
         return None
-    lon, lat = framing.outside(lon, lat, exclude)
-    return (framing.unwrap(lon), lat) if len(lon) else None
+    b = framing.outside(b, exclude)
+    return framing.unwrap(b) if b.shape[1] else None
 
 
 def candidates(info, pos, size, mode, rank):
@@ -155,8 +167,7 @@ def candidates(info, pos, size, mode, rank):
         yield "full", framing.full(info["bbox"])
     if pos is None:
         return
-    lon, lat = pos
-    middle = framing.trimmed(lon, lat)
+    middle = framing.trimmed(pos)
     if mode != "window":
         yield "trimmed", middle
     first = int(framing.zoom_of(middle, size)) + 1
@@ -169,21 +180,33 @@ def candidates(info, pos, size, mode, rank):
     zooms = list(range(first, max(last, first) + 1))
     # A window search starts past full detail and moves out. The normal search moves in.
     for z in reversed(zooms) if mode == "window" else zooms:
-        frames = framing.dense_windows(lon, lat, z, size, rank + 1)
+        frames = framing.dense_windows(pos, z, size, rank + 1)
         if len(frames) > rank:
             yield "z%d-rank%d" % (z, rank), frames[rank][0]
+    if mode == "window" and rank == 0:
+        yield "trimmed", middle
 
 
 def search(job, pos, size, mode, rank):
-    """The first frame with enough data in it, or the one with the most."""
-    best = None
+    """The first frame with enough data in it, or the one with the most.
+
+    A frame that is almost all data is the last choice. It is inside one
+    feature, or it shows no edge. A window on many features, such as parcels,
+    may be full.
+    """
+    best = over = None
     for name, frame in candidates(job.info, pos, size, mode, rank):
         share = job.score(frame)
         print("  try %-10s %5.1f%% data" % (name, share * 100), file=sys.stderr)
+        if share > MOST and not (mode == "window" and framing.touching(pos, frame) > 2):
+            if over is None or share < over[2]:
+                over = (name, frame, share)
+            continue
         if best is None or share > best[2]:
             best = (name, frame, share)
         if share >= GOOD:
             break
+    best = best or over
     if best is None:
         raise SystemExit("no frame to try: no feature positions, or no place of rank %d. "
                          "Lower --rank, or pass --bbox or --center with --zoom" % rank)
@@ -251,7 +274,7 @@ def main(argv=None):
     g = p.add_mutually_exclusive_group()
     g.add_argument("--full", action="store_true", help="frame the whole extent")
     g.add_argument("--window", action="store_true", help="search windows only, from full detail outwards")
-    g.add_argument("--bbox", type=numbers(4), help="frame this bbox, W,S,E,N; widened to 3:2")
+    g.add_argument("--bbox", type=numbers(4), help="frame this bbox, W,S,E,N, with no margin; widened to 3:2")
     g.add_argument("--center", type=numbers(2), help="LON,LAT of a window; needs --zoom")
     p.add_argument("--zoom", type=float)
     p.add_argument("--rank", type=int, default=0, help="use the next densest place: 0, 1, 2 ...")
@@ -277,24 +300,26 @@ def main(argv=None):
     info = read_collection.read(a.collection, a.data, a.style)
     with open(os.path.join(a.collection, "collection.json"), encoding="utf-8") as f:
         coll = json.load(f)
+    missing = ""
     try:
         base = buildstyle.load_basemap(a.basemap, a.basemap_maxzoom)
     except buildstyle.BasemapError as e:
-        print("basemap %s not usable: %s. Rendering on white" % (a.basemap, e), file=sys.stderr)
-        base = None
+        base, missing = None, "on white, because the basemap %s did not load: %s" % (a.basemap, e)
+        print(missing, file=sys.stderr)
 
     fixed = a.bbox or a.center or a.full
     pos = positions(info, a.exclude) if a.density or a.data or not fixed else None
-    if a.data and pos:
+    if a.data and pos is not None:
         # The collection's extent does not describe one item or one partition.
-        lon, lat = pos
-        info["bbox"] = [float(v) for v in (lon.min(), lat.min(), lon.max(), lat.max())]
+        info["bbox"] = [float(v) for v in (*pos[:2].min(1), *pos[2:].max(1))]
     if a.density and pos is None:
         raise SystemExit("--density needs a GeoParquet file")
-    job = Job(info, coll, base, a.scale, not a.no_labels, pos if a.density else None)
+    job = Job(info, coll, base, a.scale, not a.no_labels, framing.middles(pos) if a.density else None, missing)
+    if not a.density and render_local.own_palette(info, coll):
+        job.add_note("colors from the color table in the file; portolan-browser does not read it, so add classification:classes")
     try:
         if a.bbox:
-            name, frame = "bbox", framing.full(a.bbox)
+            name, frame = "bbox", framing.full(a.bbox, margin=0)
         elif a.center:
             name, frame = "center", framing.window(*a.center, a.zoom, a.size)
         elif a.full:
@@ -313,6 +338,7 @@ def main(argv=None):
         raise SystemExit("%s is not PNG, JPEG or WebP (PORTO-CORE-026)" % out)
     result = {
         "gate": gate, "changed": round(share, 4), "frame": name,
+        "rank": a.rank if "-rank" in name else "", "center": "%.5f,%.5f" % framing.center(frame),
         "bbox": ",".join("%.6f" % v for v in frame),
         "zoom": round(framing.zoom_of(frame, a.size), 2),
         "basemap": job.base["name"] if job.base else "none",

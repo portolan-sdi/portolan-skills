@@ -4,7 +4,9 @@
 A module, not a command: render.py calls `draw`. The result is an RGBA image
 that is transparent where the data is.
 
-It draws rasters the way portolan-browser does. It draws vectors with a subset
+It draws rasters the way portolan-browser does, with one exception: when no
+metadata sets the colors, it uses the color table in the file, which the
+specification makes the authority and the browser does not read. It draws vectors with a subset
 of the MapLibre expressions and stops with an error on any other, because a
 guessed colour looks like a correct one. It draws no labels.
 """
@@ -97,6 +99,17 @@ def raster_plan(coll, key, palette, count):
         usable = len(scale) == 3 and all(None not in s and s[1] > s[0] for s in scale)
         return "rgb", scale if usable else None, [1, 2, 3], nodata
     return "ramp", (RAMPS["viridis"], None), [1], nodata
+
+
+def own_palette(info, coll):
+    """True when the colours come from the color table in the file."""
+    import rasterio
+    from rasterio.enums import ColorInterp
+
+    if info["source"] != "cog":
+        return False
+    with rasterio.open(info["data"]) as src:
+        return src.colorinterp[0] == ColorInterp.palette and raster_plan(coll, info["asset"], "own", src.count)[1] == "own"
 
 
 def ramp(v, stops):
