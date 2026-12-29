@@ -598,6 +598,14 @@ def test_similarity_stays_in_its_budget(facts_mod, monkeypatch, tmp_path):
     assert 0 < coverage["pairs_compared"] < 15
 
 
+def test_unreadable_data_is_not_a_missing_geometry(facts_mod, catalog, tmp_path):
+    (catalog / "roads" / "data.parquet").write_text("not parquet")
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--no-code")
+    nodes = {n["path"]: n for n in facts["nodes"]}
+    assert "could not be read" in nodes["roads"]["robust_extent"]["not_checked"]
+    assert nodes["rivers"]["robust_extent"] is None
+
+
 def test_a_removed_registry_entry_is_not_registered(facts_mod):
     link = {"rel": "child", "href": "https://a.example/catalog.json", "portolan_registry:status": "removed"}
     assert facts_mod.registry_urls(json.dumps({"url": "https://a.example/catalog.json", "links": [link]}).encode()) == set()

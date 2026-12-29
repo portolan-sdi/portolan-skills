@@ -930,6 +930,8 @@ def collection_facts(crawl: Crawl, node: dict, obj: dict, ref: str) -> None:
     ]
     main = next((source for source, g in geo.items() if g.get("column")), None)
     node["robust_extent"] = robust_extent(crawl, obj, main, columns[main].get("columns", {}), geo[main], ref) if main else None
+    if not main and (unread := next((g["error"] for g in geo.values() if g.get("error")), None)):
+        node["robust_extent"] = {"not_checked": f"a data file could not be read: {unread}"}
     mirror = next((resolve(ref, a["href"]) for a in assets.values() if "collection-mirror" in (a.get("roles") or []) and a.get("href")), None)
     node["items"] = item_facts(crawl, node, mirror, ref)
     node["plausibility"] = plausibility(crawl, obj, mirror, ref)
