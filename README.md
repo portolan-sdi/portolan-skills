@@ -64,6 +64,13 @@ Choose the instructions for your agent. Copy whole skill directories so the agen
 
 For Claude Code, use the plugin commands in the [quickstart](#quickstart), then start a new session. Skills use the `portolan:` prefix: `/portolan:portolan-bootstrap` builds a catalog, and `/portolan:reading-portolan` helps you use one.
 
+Each commit to this repository is an update. To get the latest skills, refresh the marketplace, update the plugin, and then restart Claude Code:
+
+```bash
+claude plugin marketplace update portolan-skills
+claude plugin update portolan@portolan-skills
+```
+
 See [Claude Code plugin installation](https://code.claude.com/docs/en/discover-plugins) for installation scopes and updates.
 
 ### Claude web and desktop apps

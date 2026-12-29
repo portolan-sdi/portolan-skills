@@ -12,6 +12,7 @@ on:
   pull_request:
     paths:
       - "skills/**"
+      - ".claude-plugin/**"
       - "pins.toml"
       - "scripts/**"
       - "tests/**"
