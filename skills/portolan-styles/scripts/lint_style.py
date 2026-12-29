@@ -54,40 +54,123 @@ def is_get(e):
     return isinstance(e, list) and len(e) == 2 and e[0] == "get" and isinstance(e[1], str)
 
 
-def ramps(e):
-    """`step` and `interpolate` parts that read a column with no fallback for a missing value."""
-    for x in walk(e):
-        if isinstance(x, list) and x:
-            if x[0] == "step" and is_get(x[1]):
-                yield x[1][1], x
-            elif x[0].startswith("interpolate") if isinstance(x[0], str) else False:
-                if is_get(x[2]):
-                    yield x[2][1], x
+def filled(test, result=True):
+    """Columns that have a value whenever `test` gives `result`."""
+    if not isinstance(test, list) or len(test) < 2:
+        return set()
+    op, a = test[0], test[1:]
+    if op == "!":
+        return filled(a[0], not result)
+    if op in ("all", "any"):
+        parts = [filled(x, result) for x in a]
+        return set.union(*parts) if (op == "all") == result else set.intersection(*parts)
+    if op in ("has", "!has") and (op == "has") == result:
+        return {a[0]} if len(a) == 1 and isinstance(a[0], str) else set()
+    if op in ("==", "!=") and len(a) == 2:
+        if is_get(a[0]) and a[1] is None and (op == "!=") == result:
+            return {a[0][1]}
+        if a[0][:1] == ["typeof"] and is_get(a[0][1]) and a[1] == "number" and (op == "==") == result:
+            return {a[0][1][1]}
+    return set()
+
+
+def ramps(e, safe=frozenset()):
+    """Columns that a `step` or `interpolate` reads with no test for a missing value."""
+    if not isinstance(e, list) or not e or e[0] == "literal":
+        return
+    if e[0] == "case":
+        for test, out in zip(e[1:-1:2], e[2:-1:2]):
+            yield from ramps(out, safe | filled(test))
+            safe = safe | filled(test, False)
+        yield from ramps(e[-1], safe)
+        return
+    column = ramp_input(e)
+    if is_get(column) and column[1] not in safe:
+        yield column[1]
+    for x in e[1:]:
+        yield from ramps(x, safe)
+
+
+def ramp_input(e):
+    """What a `step` or `interpolate` reads: a column or the zoom. None for another expression."""
+    if isinstance(e, list) and len(e) > 2 and isinstance(e[0], str):
+        return e[1] if e[0] == "step" else e[2] if e[0].startswith("interpolate") else None
+    return None
+
+
+def whole_ramp(e):
+    """The column of a color that is one ramp, or one ramp at each zoom. None for another color."""
+    column = ramp_input(e)
+    if is_get(column):
+        return column[1]
+    if column == ["zoom"]:
+        found = {whole_ramp(x) for x in (e[2::2] if e[0] == "step" else e[4::2])}
+        return found.pop() if len(found) == 1 else None
+    return None
 
 
 def stops(e):
     return e[3::2]
 
 
+def filter_parts(flt):
+    return flt[1:] if isinstance(flt, list) and flt and flt[0] == "all" else [flt]
+
+
 def guards(flt, column):
-    """True when a filter, or one part of its `all`, drops features with no value."""
-    parts = flt[1:] if isinstance(flt, list) and flt and flt[0] == "all" else [flt]
-    return any(p in (["has", column], ["!=", ["get", column], None]) for p in parts)
+    """True when a filter drops the features with no value."""
+    if column in filled(flt):
+        return True
+    # In a filter, a comparison with a missing value is false.
+    return any(isinstance(p, list) and len(p) == 3 and p[0] in ("==", "<", "<=", ">", ">=")
+               and p[1] in (["get", column], column) and p[2] is not None for p in filter_parts(flt))
+
+
+def takes_empty(flt, column):
+    """True when a filter keeps only the features with no value."""
+    return any(column in filled(p, False) for p in filter_parts(flt))
 
 
 def has_geometry_test(flt):
-    parts = flt[1:] if isinstance(flt, list) and flt and flt[0] == "all" else [flt]
-    return any(isinstance(p, list) and len(p) > 1 and p[1] in (["geometry-type"], "$type") for p in parts)
+    return any(isinstance(x, list) and (x == ["geometry-type"] or x[1:2] == ["$type"]) for x in walk(flt))
+
+
+def syntax(flt):
+    """"old", "expression", or "both" for a filter that is valid as either.
+
+    The same rules as classifyFilter in the MapLibre style specification.
+    """
+    if isinstance(flt, bool) or flt is None:
+        return "both"
+    if not isinstance(flt, list) or not flt:
+        return "old"
+    op = flt[0]
+    if op == "has":
+        return "old" if len(flt) < 2 or flt[1] in ("$id", "$type") else "both" if len(flt) == 2 else "expression"
+    if op == "in":
+        return "expression" if len(flt) > 2 and (not isinstance(flt[1], str) or isinstance(flt[2], list)) else "old"
+    if op in ("!in", "!has", "none"):
+        return "old"
+    if op in ("==", "!=", ">", ">=", "<", "<="):
+        return "expression" if len(flt) != 3 or isinstance(flt[1], list) or isinstance(flt[2], list) else "old"
+    if op in ("any", "all"):
+        kinds = {syntax(x) for x in flt[1:]}
+        return "expression" if "expression" in kinds else "old" if "old" in kinds else "both"
+    return "expression"
+
+
+def mixed(flt):
+    """True when an expression filter has an old-style part, which MapLibre refuses."""
+    return syntax(flt) == "expression" and flt[0] in ("all", "any", "!") and any(
+        syntax(x) == "old" or mixed(x) for x in flt[1:])
 
 
 def with_filter(layer, test):
     flt = layer.get("filter")
     if flt is None:
         layer["filter"] = test
-    elif flt[0] == "all":
-        layer["filter"] = ["all", test, *flt[1:]]
     else:
-        layer["filter"] = ["all", test, flt]
+        layer["filter"] = ["all", test, *filter_parts(flt)]
 
 
 def labels(match):
@@ -137,6 +220,13 @@ class Report:
         else:
             self.add(level, where, text + " (--fix repairs this)")
 
+    def repair_filter(self, level, where, text, layer, action):
+        """A repair that adds an expression to the filter of a layer."""
+        if syntax(layer.get("filter")) == "old" or mixed(layer.get("filter")):
+            self.add(level, where, text + ". --fix cannot add to its old-style filter; write the filter as an expression")
+        else:
+            self.repair(level, where, text, action)
+
 
 def check_source(name, src, style_path, linked, r):
     """Check one vector source. Returns its archive when it is a local file."""
@@ -166,6 +256,7 @@ def check_source(name, src, style_path, linked, r):
         r.add("ERROR", name, "%s does not exist" % url)
         return None
     if not path.endswith(".pmtiles"):
+        r.add("NOTE", name, "%s is not an archive of tiles, so MapLibre cannot draw this style" % url)
         return None
     if not url.startswith("pmtiles://"):
         r.repair("ERROR", name, "the url of an archive needs pmtiles:// before it",
@@ -179,10 +270,15 @@ def check_source(name, src, style_path, linked, r):
     return archive
 
 
-def check_tile_layer(layer, archive, r):
-    """Compare a style layer with the tile layer it draws. Returns the column types."""
+def check_tile_layer(layer, archive, tiled, r):
+    """Compare a style layer with the tile layer it draws. Returns the column types.
+
+    `tiled` is false when the source is not vector tiles, which have named layers.
+    """
     where, name = layer["id"], layer.get("source-layer")
     if not archive or not archive["layers"]:
+        if not name and tiled:
+            r.add("ERROR", where, "the layer names no source-layer, so the style does not load")
         return None
     if name not in archive["layers"]:
         only = list(archive["layers"])
@@ -209,6 +305,8 @@ def check_expressions(layer, fields, r):
         for x in walk(parts):
             if is_get(x) and x[1] not in fields:
                 r.add("ERROR", where, "the tiles have no column %s" % x[1])
+    if mixed(layer.get("filter")):
+        r.add("ERROR", where, "the filter mixes the old syntax with expressions, so the style does not load")
     for x in walk(parts):
         if not isinstance(x, list) or not x or not isinstance(x[0], str):
             continue
@@ -223,7 +321,7 @@ def check_expressions(layer, fields, r):
 def check_match(m, fields, where, r):
     many = list(labels(m))
     text = [isinstance(x, str) for x in many]
-    whole = all(isinstance(x, str) or float(x).is_integer() for x in many if not isinstance(x, bool))
+    whole = all(isinstance(x, str) or not isinstance(x, bool) and float(x).is_integer() for x in many)
     if (any(text) and not all(text)) or not whole:
         def to_text():
             if m[1][0] != "to-string":
@@ -251,18 +349,36 @@ def check_paint(layer, layers, r):
             r.add("WARN", where, "white circles with no stroke do not show on a light basemap")
         if kind == "fill" and not paint.get("fill-outline-color"):
             r.add("WARN", where, "a white fill with no outline does not show on a light basemap")
-    for column in dict.fromkeys(c for c, _ in ramps(colour)):
+    for column in dict.fromkeys(ramps(colour)):
         if guards(layer.get("filter"), column):
+            continue
+        text = "a feature with no value for %s draws in black" % column
+        if set(ramps(colour)) != {column} or whole_ramp(colour) != column:
+            r.add("WARN", where, text + ". --fix leaves a color with other parts alone; test for the value in it")
             continue
 
         def split(column=column):
-            gray = copy.deepcopy(layer)
-            gray["id"] = where + "-no-data"
-            gray["paint"][kind + "-color"] = NO_DATA
-            with_filter(gray, ["==", ["get", column], None])
+            same = [l for l in layers if l is not layer and l["type"] == kind and l.get("source") == layer["source"]
+                    and l.get("source-layer") == layer.get("source-layer")]
+            if not any(takes_empty(l.get("filter"), column) for l in same):
+                gray = copy.deepcopy(layer)
+                gray["id"] = free_id(where + "-no-data", layers)
+                for k, v in gray["paint"].items():
+                    if k.endswith("-color") and column in ramps(v):
+                        gray["paint"][k] = NO_DATA
+                with_filter(gray, ["==", ["get", column], None])
+                layers.insert(layers.index(layer), gray)
             with_filter(layer, ["!=", ["get", column], None])
-            layers.insert(layers.index(layer), gray)
-        r.repair("WARN", where, "a feature with no value for %s draws in black" % column, split)
+        r.repair_filter("WARN", where, text, layer, split)
+
+
+def free_id(name, layers):
+    used, n = {l["id"] for l in layers}, 1
+    new = name
+    while new in used:
+        n += 1
+        new = "%s-%d" % (name, n)
+    return new
 
 
 def check_labels(style, r, offline):
@@ -341,7 +457,13 @@ def lint(style, style_path, linked=None, fix=False, offline=True):
         return r
     archives = {}
     for name, src in style.get("sources", {}).items():
-        if src.get("type") == "vector":
+        if "type" not in src:
+            text = "the source has no type, so the style does not load"
+            if any(l.get("source") == name and "source-layer" in l for l in style["layers"]):
+                r.repair("ERROR", name, text, lambda src=src: src.update(type="vector"))
+            else:
+                r.add("ERROR", name, text)
+        if src.get("type", "vector") == "vector":
             archives[name] = check_source(name, src, style_path, linked, r)
     layers = style["layers"]
     shaped = {(l.get("source"), l.get("source-layer")) for l in layers if l["type"] in ("fill", "line")}
@@ -353,9 +475,11 @@ def lint(style, style_path, linked=None, fix=False, offline=True):
             continue
         circles = layer["type"] == "circle" and (layer["source"], layer.get("source-layer")) in shaped
         if circles and not has_geometry_test(layer.get("filter")):
-            r.repair("ERROR", layer["id"], "it draws a circle at every vertex of a line or polygon",
-                     lambda l=layer: with_filter(l, POINTS_ONLY))
-        fields = check_tile_layer(layer, archives.get(layer["source"]), r)
+            r.repair_filter("ERROR", layer["id"], "it draws a circle at every vertex of a line or polygon", layer,
+                            lambda l=layer: with_filter(l, POINTS_ONLY))
+        src = style["sources"][layer["source"]]
+        tiled = src.get("type") == "vector" and not src.get("url", "").endswith("parquet")
+        fields = check_tile_layer(layer, archives.get(layer["source"]), tiled, r)
         check_expressions(layer, fields, r)
         check_paint(layer, layers, r)
     check_labels(style, r, offline)
@@ -364,9 +488,23 @@ def lint(style, style_path, linked=None, fix=False, offline=True):
         r.add("NOTE", "style", "the browser shows no legend for it")
     elif kind == "one color":
         name = (style.get("name") or "").strip()
-        r.add("NOTE", "style", "the legend is one color, %s" % (
+        r.add("NOTE", "style", "%sthe legend is one color, %s" % (
+            "" if any(is_get(x) for l in layers if l["type"] != "symbol" for k, v in l.get("paint", {}).items()
+                      if k.endswith("-color") for x in walk(v)) else "all features have the same color, and ",
             "labeled %r" % name if name else "labeled with a layer id, because the style has no name"))
     return r
+
+
+def catalog_root(directory):
+    """The top directory of the catalog that holds a collection."""
+    root = d = os.path.realpath(directory)
+    while d != os.path.dirname(d):
+        if os.path.isdir(os.path.join(d, ".portolan")):
+            return d
+        d = os.path.dirname(d)
+    while os.path.exists(os.path.join(os.path.dirname(root), "catalog.json")) and root != os.path.dirname(root):
+        root = os.path.dirname(root)
+    return root
 
 
 def collections(paths):
@@ -392,6 +530,8 @@ def main():
         def show(level, name, where, text):
             count[level] += 1
             print("%-5s %s [%s] %s" % (level, os.path.join(d, name), where, text))
+
+        root = catalog_root(d)
 
         def local(href):
             return None if "://" in href else os.path.normpath(os.path.join(d, href))
@@ -424,7 +564,11 @@ def main():
             for name in there if "default" in asset["roles"] else ():
                 if name in drawn and name not in listed:
                     show("WARN", "collection.json", "pmtiles:layers", "the default style draws %s, and the list does not have it" % name)
-            report = lint(style, path, linked, a.fix, a.offline)
+            fix = a.fix
+            if os.path.commonpath([root, os.path.realpath(path)]) != root:
+                show("ERROR", asset["href"], key, "the style is outside the catalog %s, so --fix does not write it" % root)
+                fix = False
+            report = lint(style, path, linked, fix, a.offline)
             for level, where, text in report.rows:
                 show(level, os.path.relpath(path, d), where, text)
             if report.fixed:

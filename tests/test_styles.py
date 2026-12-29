@@ -6,7 +6,9 @@ import copy
 import gzip
 import importlib.util
 import json
+import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -86,6 +88,8 @@ CASES = {
     "labels without fonts": ({"type": "symbol", "layout": {"text-field": ["get", "kind"]}}, {}, "no glyphs URL"),
     "empty label": ({"type": "symbol", "layout": {"text-field": ["get", ""]}}, {"glyphs": "x"}, "names no column"),
     "no such source": ({**GOOD, "source": "other"}, {}, "no source named other"),
+    "mixed filter": ({**GOOD, "filter": ["all", ["==", "kind", "a"], ["!=", ["get", "v"], None]]}, {}, "mixes the old syntax"),
+    "yes or no labels": ({"type": "fill", "paint": {"fill-color": ["match", ["get", "kind"], True, "#111", "#ccc"]}}, {}, "all integers or all strings"),
     "off where tiles exist": ({**GOOD, "maxzoom": 0}, {}, "zooms where the tiles do not have"),
 }
 
@@ -105,6 +109,17 @@ def test_fix_leaves_nothing_to_fix(archive):
     again = run(archive, copy.deepcopy(s))
     assert found(again, "ERROR") == [] and found(again, "WARN") == []
     assert s["sources"]["data"]["url"] == "pmtiles://../a.pmtiles"
+
+
+def test_a_source_that_is_not_a_local_archive(archive):
+    (archive.parent / "a.parquet").write_bytes(b"")
+    s = style({"type": "fill", "paint": GOOD["paint"]})
+    del s["layers"][0]["source-layer"]
+    s["sources"]["data"]["url"] = "pmtiles://https://example.com/a.pmtiles"
+    assert "names no source-layer" in found(run(archive, s), "ERROR")[0]
+    s["sources"]["data"]["url"] = "../a.parquet"
+    r = run(archive, s)
+    assert found(r, "ERROR") == [] and "not an archive of tiles" in found(r, "NOTE")[0]
 
 
 def test_only_the_archive_source_gets_a_url(archive):
@@ -130,6 +145,118 @@ def test_no_data_gets_its_own_gray_layer(archive):
     assert ramp["filter"] == ["!=", ["get", "v"], None] and ls.legend(s) == "classes"
 
 
+RAMP_V = ["step", ["get", "v"], "#111", 5, "#222"]
+
+
+@pytest.mark.parametrize("color,filt,bad", [
+    (["case", ["has", "v"], RAMP_V, "#abc"], None, False),
+    (["case", ["!", ["has", "v"]], "#abc", RAMP_V], None, False),
+    (["case", ["==", ["get", "v"], None], "#abc", RAMP_V], None, False),
+    (["case", ["all", ["has", "kind"], ["!=", ["get", "v"], None]], RAMP_V, "#abc"], None, False),
+    (["case", ["any", ["has", "kind"], ["has", "v"]], RAMP_V, "#abc"], None, True),
+    (["case", ["has", "v"], "#abc", RAMP_V], None, True),
+    # MapLibre stops at the missing value inside the step, so the second color is not used.
+    (["coalesce", RAMP_V, "#abc"], None, True),
+    (RAMP_V, ["has", "v"], False),
+    (RAMP_V, [">", "v", 0], False),
+    (RAMP_V, ["all", ["has", "kind"], [">=", ["get", "v"], 0]], False),
+    (RAMP_V, ["any", ["has", "v"], ["has", "kind"]], True),
+    (RAMP_V, ["!", ["has", "v"]], True),
+])
+def test_which_ramps_draw_black(archive, color, filt, bad):
+    layer = {"type": "fill", "paint": {"fill-color": color}, **({"filter": filt} if filt else {})}
+    assert bool(found(run(archive, style(layer)), "WARN")) == bad
+
+
+# What --fix may do to a ramp. Each case: the layers, and how many of them stay the same.
+RAMP_K = ["step", ["get", "code"], "#333", 5, "#444"]
+KEEP = {
+    "a guarded ramp": ([{"type": "fill", "paint": {"fill-color": ["case", ["has", "v"], RAMP_V, "#abc"]}}], 1),
+    "a ramp with a color of the author": ([{"type": "fill", "paint": {"fill-color": ["coalesce", RAMP_V, "#abc"]}}], 1),
+    "a plain color at some zooms": ([{"type": "fill", "paint": {"fill-color": ["step", ["zoom"], "#abc", 8, RAMP_V]}}], 1),
+    "ramps on two columns": ([{"type": "fill", "paint": {"fill-color": ["step", ["zoom"], RAMP_V, 8, RAMP_K]}}], 1),
+    "an old filter": ([{"type": "fill", "filter": ["==", "kind", "06"], "paint": {"fill-color": RAMP_V}}], 1),
+    "old filters in all": ([{"type": "fill", "filter": ["all", ["==", "kind", "06"], ["has", "code"]], "paint": {"fill-color": RAMP_V}}], 1),
+    "a circle with an old filter": ([GOOD, {"type": "circle", "filter": ["in", "kind", "a", "b"], "paint": {"circle-color": "#123456"}}], 2),
+}
+
+
+@pytest.mark.parametrize("case", KEEP)
+def test_fix_leaves_alone(archive, case):
+    layers, n = KEEP[case]
+    s = style(*layers)
+    before = copy.deepcopy(s["layers"])
+    run(archive, s, fix=True)
+    assert s["layers"] == before and len(before) == n
+
+
+FIXABLE = {
+    "one ramp": [{"type": "fill", "paint": {"fill-color": RAMP_V, "fill-outline-color": RAMP_V}}],
+    "a neutral filter": [{"type": "fill", "filter": ["all", ["has", "kind"]], "paint": {"fill-color": RAMP_V}}],
+    "one ramp at each zoom": [{"type": "fill", "paint": {"fill-color": ["step", ["zoom"], RAMP_V, 8, RAMP_V]}}],
+    "the id is in use": [{"id": "x-no-data", "type": "line", "paint": {"line-color": "#123456"}},
+                         {"id": "x", "type": "fill", "paint": {"fill-color": RAMP_V}}],
+    "a gray layer exists": [{"id": "x-no-data", "type": "fill", "filter": ["!", ["has", "v"]], "paint": {"fill-color": "#abcdef"}},
+                            {"id": "x", "type": "fill", "paint": {"fill-color": RAMP_V}}],
+    "two layers": [{"type": "fill", "paint": {"fill-color": RAMP_V}}, {"type": "line", "paint": {"line-color": RAMP_K}}],
+    "circles": [GOOD, {"type": "circle", "filter": ["has", "v"], "paint": {"circle-color": "#123456"}}],
+}
+
+
+def colors(s):
+    return [json.dumps(v) for l in s["layers"] for k, v in l.get("paint", {}).items() if k.endswith("-color")]
+
+
+@pytest.mark.parametrize("case", FIXABLE)
+def test_fix_keeps_every_color_and_every_id_apart(archive, case):
+    s = style(*FIXABLE[case])
+    before = colors(s)
+    run(archive, s, fix=True)
+    assert found(run(archive, s), "ERROR") + found(run(archive, s), "WARN") == []
+    left = colors(s)
+    for c in before:
+        left.remove(c)
+    assert set(left) <= {'"#cccccc"'}
+    ids = [l["id"] for l in s["layers"]]
+    assert len(ids) == len(set(ids))
+    assert len(s["layers"]) == len(FIXABLE[case]) + {"a gray layer exists": 0, "two layers": 2, "circles": 0}.get(case, 1)
+
+
+def test_a_source_with_no_type(archive):
+    s = style(GOOD)
+    s["sources"]["data"] = {}
+    s["sources"]["unknown"] = {"url": "https://example.com/x.json"}
+    assert "has no type" in found(run(archive, copy.deepcopy(s)), "ERROR")[0]
+    run(archive, s, fix=True)
+    assert s["sources"]["data"] == {"type": "vector", "url": "pmtiles://../a.pmtiles"}
+    assert "type" not in s["sources"]["unknown"]
+
+
+def test_maplibre_accepts_what_fix_writes(archive, tmp_path):
+    """MapLibre's own validator, on every style that this file repairs."""
+    npm = shutil.which("npm")
+    if not npm:
+        pytest.skip("no npm")
+    fixable = [c for c in CASES if c not in ("missing column", "no such source", "breaks go down", "mixed filter")]
+    styles = [style(CASES[c][0], **CASES[c][1]) for c in fixable]
+    styles += [style(*x) for x in FIXABLE.values()] + [style(*x) for x, _ in KEEP.values()]
+    for s in styles:
+        if s.get("glyphs") == "x":
+            s["glyphs"] = ls.SERVICE_GLYPHS
+        run(archive, s, fix=True)
+    subprocess.run([npm, "install", "--prefix", str(tmp_path / "npm"), "--silent", "--no-audit", "--no-fund", "--ignore-scripts",
+                    "@maplibre/maplibre-gl-style-spec@26.11.0"], check=True)
+    (tmp_path / "styles.json").write_text(json.dumps(styles))
+    (tmp_path / "npm" / "check.cjs").write_text("""
+        const {validateStyleMin} = require('@maplibre/maplibre-gl-style-spec');
+        const styles = JSON.parse(require('fs').readFileSync(process.argv[2]));
+        console.log(JSON.stringify(styles.map((s) => validateStyleMin(s).map((e) => e.message))));""")
+    out = subprocess.run(["node", str(tmp_path / "npm" / "check.cjs"), str(tmp_path / "styles.json")],
+                         check=True, capture_output=True, text=True).stdout
+    refused = {json.dumps(s["layers"]): e for s, e in zip(styles, json.loads(out)) if e}
+    assert not refused
+
+
 # The circle rule and these cases came with PR 142.
 POINTS = ["match", ["geometry-type"], ["Point", "MultiPoint"], True, False]
 
@@ -140,6 +267,7 @@ POINTS = ["match", ["geometry-type"], ["Point", "MultiPoint"], True, False]
     (["all", ["has", "v"]], ["all", POINTS, ["has", "v"]]),
     (POINTS, POINTS),
     (["==", "$type", "Point"], ["==", "$type", "Point"]),
+    (["any", ["==", ["geometry-type"], "Point"], ["has", "v"]], ["any", ["==", ["geometry-type"], "Point"], ["has", "v"]]),
     (["all", ["has", "v"], POINTS], ["all", ["has", "v"], POINTS]),
 ])
 def test_circles_on_a_polygon_source_keep_to_points(archive, before, after):
@@ -169,6 +297,24 @@ def test_the_link_lists_the_layers_of_the_default_style(tmp_path, monkeypatch, c
             "links": [{"rel": "pmtiles", "href": "./a.pmtiles", "pmtiles:layers": listed}]}))
         assert ls.main() == 0
         assert "%d warnings" % warnings in capsys.readouterr().out
+
+
+def test_fix_writes_inside_the_catalog_only(tmp_path, monkeypatch, capsys):
+    c = tmp_path / "catalog" / "topic" / "c"
+    c.mkdir(parents=True)
+    (tmp_path / "catalog" / "catalog.json").write_text("{}")
+    (tmp_path / "catalog" / "topic" / "catalog.json").write_text("{}")
+    pmtiles(c / "a.pmtiles", {"a": FIELDS})
+    broken = json.dumps(style(CASES["repeated label"][0]))
+    monkeypatch.setattr(sys, "argv", ["lint_style.py", str(c), "--offline", "--fix"])
+    for href, written in (("../shared.json", True), ("../../../outside.json", False)):
+        target = (c / href).resolve()
+        target.write_text(broken)
+        (c / "collection.json").write_text(json.dumps({
+            "assets": {"s": {"href": href, "roles": ["style"]}}, "links": [{"rel": "pmtiles", "href": "./a.pmtiles"}]}))
+        ls.main()
+        assert (target.read_text() != broken) == written
+        assert ("outside the catalog" in capsys.readouterr().out) != written
 
 
 def test_unhosted_font(archive, monkeypatch):
@@ -205,6 +351,7 @@ def test_legend_rule(layers, want):
 def test_a_one_color_legend_needs_a_name(archive):
     plain = {"type": "fill", "paint": {"fill-color": "#111111"}}
     assert "layer id" in found(run(archive, style(plain)), "NOTE")[0]
+    assert "all features have the same color" in found(run(archive, style(plain)), "NOTE")[0]
     assert "'Parks'" in found(run(archive, style(plain, name="Parks")), "NOTE")[0]
 
 
