@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import io
+import itertools
 import json
 import struct
 import subprocess
@@ -350,3 +352,304 @@ def test_repo_facts(facts_mod, tmp_path):
     assert got["tests_run_doc_queries"] == ["tests/test_queries.py"]
     assert got["ci_checks_docs_on_schedule"] is True
     assert got["tracked_data_files"] == ["catalog.parquet"]
+
+
+# ------------------------------------------------- catalogs with known faults
+
+
+def write_parquet(path: Path, select: str) -> None:
+    con = duckdb.connect()
+    con.execute(f"COPY ({select}) TO '{path}' (FORMAT parquet)")
+
+
+def pmtiles(layers: list[dict], zooms=(0, 10), gzipped=True) -> bytes:
+    """Build an archive that has a header and metadata, but no tiles."""
+    meta = json.dumps({"vector_layers": layers}).encode()
+    meta = gzip.compress(meta) if gzipped else meta
+    head = bytearray(127)
+    head[:8] = b"PMTiles\x03"
+    head[24:40] = struct.pack("<QQ", 127, len(meta))
+    head[97] = 2 if gzipped else 1
+    head[99] = 1
+    head[100], head[101] = zooms
+    head[102:118] = struct.pack("<iiii", -712000000, 422000000, -709000000, 424000000)
+    return bytes(head) + meta
+
+
+@pytest.fixture
+def crawl(facts_mod, tmp_path):
+    return facts_mod.Crawl(str(tmp_path / "catalog.json"), tmp_path / "facts", str(tmp_path), 60, 400)
+
+
+def collect(facts_mod, catalog, out, *args) -> dict:
+    argv = [str(catalog), "--out", str(out), "--no-rashid", "--registry-submission", "--timeout", "60", *args]
+    assert facts_mod.main(argv) == 0
+    return json.loads((out / "facts.json").read_text())
+
+
+def edit_json(path: Path, change) -> None:
+    obj = json.loads(path.read_text())
+    change(obj)
+    path.write_text(json.dumps(obj))
+
+
+def test_style_checks(facts_mod, tmp_path):
+    archive = tmp_path / "tiles.pmtiles"
+    archive.write_bytes(pmtiles([{"id": "roads", "fields": {"kind": "String"}}]))
+    style = {
+        "sources": {"t": {"type": "vector", "url": "pmtiles://./tiles.pmtiles", "maxzoom": 14}, "base": {"url": "https://b.example/tiles.json"}},
+        "layers": [
+            {"id": "good", "source": "t", "source-layer": "roads", "type": "line", "paint": {"line-color": ["get", "kind"]}},
+            {"id": "wrong-layer", "source": "t", "source-layer": "gone", "type": "line"},
+            {"id": "wrong-field", "source": "t", "source-layer": "roads", "type": "line", "filter": ["==", ["get", "speed"], 3]},
+            {"id": "wrong-shape", "source": "t", "source-layer": "roads", "type": "fill", "paint": {"fill-color": ["literal", ["get", "x"]]}},
+            {"id": "other", "source": "base", "source-layer": "gone", "type": "line"},
+        ],
+    }
+
+    def read(target):
+        got = facts_mod.fetch_range(target, 0, 127)
+        return {"error": None, "header": facts_mod.pmtiles_header(got.data), "vector": facts_mod.pmtiles_layers(target, got.data, 5)}
+
+    found = facts_mod.style_checks(style, str(tmp_path / "s.json"), read, {"kind", "speed"}, ["LineString"])
+    assert [(f["check"], f["layers"]) for f in found] == [
+        ("maxzoom-above-archive", ["good", "wrong-layer", "wrong-field", "wrong-shape"]),
+        ("source-layer-missing", ["wrong-layer"]),
+        ("field-missing", ["wrong-field"]),
+        ("geometry-not-drawable", ["wrong-shape"]),
+    ]
+    assert found[2]["field"] == "speed" and found[2]["in_table_columns"] is True
+
+
+@pytest.mark.parametrize("gzipped", [True, False])
+def test_pmtiles_layers(facts_mod, tmp_path, gzipped):
+    data = pmtiles([{"id": "a", "fields": {"y": "Number", "x": "String"}}], gzipped=gzipped)
+    (tmp_path / "t.pmtiles").write_bytes(data)
+    assert facts_mod.pmtiles_layers(str(tmp_path / "t.pmtiles"), data[:127], 5) == {"layers": {"a": ["x", "y"]}}
+
+
+@pytest.mark.parametrize(
+    "start,value",
+    [
+        (24, struct.pack("<QQ", 2**63, 10)),
+        (24, struct.pack("<QQ", 127, 2**40)),
+        (24, struct.pack("<QQ", 100, 20)),
+        (97, b"\x04"),
+    ],
+)
+def test_pmtiles_layers_reports_a_bad_archive(facts_mod, tmp_path, start, value):
+    data = bytearray(pmtiles([]))
+    data[start : start + len(value)] = value
+    (tmp_path / "t.pmtiles").write_bytes(data)
+    assert facts_mod.pmtiles_layers(str(tmp_path / "t.pmtiles"), bytes(data[:127]), 5)["error"]
+
+
+def test_match_values_on_the_fallback(facts_mod, crawl, tmp_path):
+    write_parquet(tmp_path / "d.parquet", "SELECT unnest(['a', 'a', 'b', 'c', 'c', 'c', NULL]) AS kind, unnest([1, 1, 2, 3, 3, 3, NULL]) AS code")
+    source = str(tmp_path / "d.parquet")
+    got = facts_mod.match_check(crawl, "kind", ["a", "ghost"], source, source)
+    assert got["labels_absent_from_data"] == ["ghost"]
+    assert got["values_on_fallback"] == [{"value": "c", "rows": 3}, {"value": "b", "rows": 1}]
+    assert (got["fallback_rows"], got["rows_with_value"]) == (4, 6)
+    got = facts_mod.match_check(crawl, "code", [1, 2.0, 3], source, source)
+    assert (got["labels_absent_from_data"], got["fallback_rows"]) == ([], 0)
+
+
+def test_step_class_without_rows(facts_mod, crawl, tmp_path):
+    write_parquet(tmp_path / "d.parquet", "SELECT unnest([1, 2, 60]) AS v")
+    source = str(tmp_path / "d.parquet")
+    got = facts_mod.step_check(crawl, "v", [10, 50], source, source)
+    assert [c["rows"] for c in got["classes"]] == [2, 0, 1]
+    assert len(got["empty_step_classes"]) == 1
+
+
+def test_legend_uses_the_asset_that_has_the_column(facts_mod, crawl, tmp_path):
+    write_parquet(tmp_path / "a.parquet", "SELECT 1 AS id")
+    write_parquet(tmp_path / "b.parquet", "SELECT 'bus' AS mode")
+    ref = str(tmp_path / "collection.json")
+    sources = {str(tmp_path / f): facts_mod.source_columns(crawl, str(tmp_path / f), ref) for f in ("a.parquet", "b.parquet")}
+    paint = lambda col: {"layers": [{"id": "x", "type": "line", "paint": {"line-color": ["match", ["get", col], "bus", "#f00", "#ccc"]}}]}
+    styles = [{"key": col, **facts_mod.style_facts(paint(col))} for col in ("mode", "nowhere")]
+    mode, nowhere = facts_mod.legend_checks(crawl, styles, sources, ref)
+    assert mode["labels_absent_from_data"] == []
+    assert nowhere["not_checked"] and "labels_absent_from_data" not in nowhere
+
+
+@pytest.mark.parametrize("covering", [True, False])
+def test_one_distant_point_shows_in_the_robust_extent(facts_mod, crawl, tmp_path, covering):
+    # 100 points in one degree, and one point at null island.
+    points = "SELECT i, -71 + (i % 10) / 10.0 AS x, 42 + (i // 10) / 10.0 AS y FROM range(100) r(i) UNION ALL SELECT 100, 0, 0"
+    bbox = ", {'xmin': x, 'ymin': y, 'xmax': x, 'ymax': y} AS bbox" if covering else ""
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial")
+    con.execute(f"COPY (SELECT i{bbox}, ST_Point(x, y) AS geom FROM ({points})) TO '{tmp_path}/d.parquet' (FORMAT parquet)")
+    source = str(tmp_path / "d.parquet")
+    geo = facts_mod.geometry_facts(crawl, source, source)
+    assert geo == {"column": "geom", "geometry_types": ["Point"], "crs": "OGC:CRS84"}
+    columns = facts_mod.source_columns(crawl, source, source)["columns"]
+    obj = {"extent": {"spatial": {"bbox": [[-71, 0, 0, 42.9]]}}}
+    got = facts_mod.robust_extent(crawl, obj, source, columns, geo, source)
+    assert got["features"] == 101 and got["features_far_outside"] == 1
+    # The declared box is 71 by 42.9 degrees. The points fill 0.9 by 0.9.
+    assert got["declared_to_robust_area"] > 1000
+
+
+def test_geometry_facts_read_the_crs(facts_mod, crawl, tmp_path):
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial")
+    source = str(tmp_path / "d.parquet")
+    for crs, expected in (('{"id": {"authority": "EPSG", "code": 28992}}', "EPSG:28992"), ("null", None)):
+        geo = f'{{"version": "1.1.0", "primary_column": "g", "columns": {{"g": {{"encoding": "WKB", "geometry_types": ["Polygon"], "crs": {crs}}}}}}}'
+        con.execute(f"COPY (SELECT 'x'::BLOB AS g) TO '{source}' (FORMAT parquet, KV_METADATA {{geo: '{geo}'}})")
+        assert facts_mod.geometry_facts(crawl, source, source) == {"column": "g", "geometry_types": ["Polygon"], "crs": expected}
+
+
+def test_robust_extent_in_a_projected_crs(facts_mod, crawl, tmp_path):
+    write_parquet(tmp_path / "d.parquet", "SELECT {'xmin': x, 'ymin': y, 'xmax': x, 'ymax': y} AS bbox FROM (SELECT 500000 + 1000 * (i % 10) AS x, 4000000 + 1000 * (i // 10) AS y FROM range(100) r(i))")
+    source = str(tmp_path / "d.parquet")
+    columns = facts_mod.source_columns(crawl, source, source)["columns"]
+    got = facts_mod.robust_extent(crawl, {"extent": {"spatial": {"bbox": [[2, 35, 4, 37]]}}}, source, columns, {"column": "g", "crs": "EPSG:32631"}, source)
+    # Zone 31 has its central meridian, x = 500000, at 3 degrees east.
+    assert got["box"][0] == pytest.approx(3.0, abs=0.01) and got["box"][1] == pytest.approx(36.1, abs=0.1)
+    assert facts_mod.robust_extent(crawl, {}, source, columns, {"column": "g", "crs": None}, source)["not_checked"]
+
+
+def test_plausibility(facts_mod, crawl, tmp_path):
+    write_parquet(tmp_path / "items.parquet", "SELECT unnest(['old', 'new']) AS id, unnest([TIMESTAMP '0202-01-01', TIMESTAMP '2020-01-01']) AS datetime")
+    obj = {
+        "extent": {"spatial": {"bbox": [[-180, -90, 0, 180, 90, 100]]}, "temporal": {"interval": [["0202-01-01T00:00:00Z", None]]}},
+        "summaries": {"gsd": {"minimum": 0.1, "maximum": 30}},
+    }
+    got = facts_mod.plausibility(crawl, obj, str(tmp_path / "items.parquet"), str(tmp_path / "collection.json"))
+    assert got == {"world_bbox": True, "temporal_start_before_1800": "0202-01-01T00:00:00Z", "items_before_1800": ["old"], "gsd_span": 300.0}
+    normal = {"extent": {"spatial": {"bbox": [[-71, 42, -70, 43]]}, "temporal": {"interval": [["2020-01-01T00:00:00Z", None]]}}}
+    assert facts_mod.plausibility(crawl, normal, None, "c.json") == {"world_bbox": False, "temporal_start_before_1800": None, "gsd_span": None}
+
+
+@pytest.mark.parametrize("links,children,expected", [(2, 0, True), (3, 0, False), (0, 2, None)])
+def test_item_links_against_items_parquet(facts_mod, crawl, tmp_path, links, children, expected):
+    write_parquet(tmp_path / "items.parquet", "SELECT unnest(['a', 'b']) AS id")
+    got = facts_mod.item_facts(crawl, {"item_link_count": links, "child_count": children}, str(tmp_path / "items.parquet"), str(tmp_path / "c.json"))
+    assert (got["mirror_rows"], got["agree"], "not_checked" in got) == (2, expected, children > 0)
+
+
+def test_declared_units(facts_mod):
+    obj = {
+        "table:columns": [{"name": "depth", "unit": "m"}, {"name": "id"}],
+        "assets": {"cog": {"bands": [{"name": "dem", "unit": "ft", "nodata": 0}], "raster:bands": [{}, {"nodata": -9999}]}},
+    }
+    assert facts_mod.declared_units(obj) == [{"name": "depth", "unit": "m"}, {"name": "dem", "unit": "ft", "nodata": 0}, {"name": "band 2", "nodata": -9999}]
+
+
+def test_identical_totals(facts_mod):
+    result = {"columns": ["year", "n_rows", "total"], "rows": [["2020", "10", "555.5"], ["2021", "12", "555.5"], ["2022", "15", "555.5"]]}
+    assert facts_mod.identical_totals(result) == ["total"]
+    same_count = {**result, "rows": [[y, "10", t] for y, _, t in result["rows"]]}
+    assert facts_mod.identical_totals(same_count) == []
+    assert facts_mod.identical_totals({**result, "rows": result["rows"][:2]}) == []
+
+
+def test_thin_docs(facts_mod):
+    node = lambda path, words: {"type": "Collection", "path": path, "README.md": {"saved": "x", "words": words}}
+    nodes = [node("a/one", 900), node("a/two", 600), node("a/three", 100), node("b/alone", 20)]
+    assert facts_mod.thin_docs(nodes) == [{"node": "a/three", "doc": "README.md", "words": 100, "sibling_median": 600}]
+
+
+@pytest.mark.parametrize(
+    "comment,expected",
+    [
+        ("claim check: SELECT 1", "SELECT 1"),
+        ("claim-check: rows-with-geometry\nSELECT 1 WHERE false", "SELECT 1 WHERE false"),
+        ("claim-check: from select sources\nWITH a AS (SELECT 1) SELECT * FROM a", "WITH a AS (SELECT 1) SELECT * FROM a"),
+        ("Keep in step with the source.", None),
+    ],
+)
+def test_claim_sql(facts_mod, comment, expected):
+    assert facts_mod.claim_sql(comment) == expected
+
+
+def test_distinct_from_is_not_a_file(facts_mod):
+    code = "SELECT * FROM 'a.parquet' WHERE level IS DISTINCT FROM 'P.1' AND x IS NOT DISTINCT FROM 'q.r'"
+    sql, rewritten = facts_mod.prepare_sql(code, "https://h.example/c/AGENTS.md")
+    assert sql == code.replace("'a.parquet'", "'https://h.example/c/a.parquet'")
+    assert len(rewritten) == 1
+
+
+def test_a_claim_check_that_cannot_run_is_no_failure(facts_mod, catalog, tmp_path):
+    (catalog / "roads" / "README.md").write_text("# r\n<!-- claim check: SELECT * FROM read_parquet('gone.parquet') -->\n")
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links")
+    [check] = [c for c in facts["claim_checks"] if c["doc"] == "README.md"]
+    assert check["claim_holds"] is None
+    assert facts["summary"]["claim_checks_errored"] == 1
+
+
+def test_similarity_stays_in_its_budget(facts_mod, monkeypatch, tmp_path):
+    monkeypatch.setattr(facts_mod, "OUT_DIR", tmp_path)
+    nodes = []
+    for n in range(6):
+        (tmp_path / f"{n}.md").write_text(" ".join(f"word{i}" for i in range(50)) + (" extra" if n else ""))
+        nodes.append({"type": "Collection", "path": str(n), "id": f"c{n}", "AGENTS.md": {"saved": f"{n}.md"}})
+    pairs, coverage = facts_mod.similarity(nodes, "AGENTS.md")
+    assert coverage == {"documents": 6, "pairs": 15, "pairs_compared": 15, "pairs_similar": 15}
+    assert pairs[0]["ratio"] == 1.0
+    clock = itertools.count()
+    monkeypatch.setattr(facts_mod.time, "time", lambda: next(clock))
+    _, coverage = facts_mod.similarity(nodes, "AGENTS.md", budget=4)
+    assert 0 < coverage["pairs_compared"] < 15
+
+
+def test_a_removed_registry_entry_is_not_registered(facts_mod):
+    link = {"rel": "child", "href": "https://a.example/catalog.json", "portolan_registry:status": "removed"}
+    assert facts_mod.registry_urls(json.dumps({"url": "https://a.example/catalog.json", "links": [link]}).encode()) == set()
+
+
+# -------------------------------------------------- grade before publication
+
+BASE = "https://data.example.org/me/cat/"
+
+
+def test_base_url_reads_the_local_files(facts_mod, catalog, tmp_path):
+    (catalog / "roads" / "README.md").write_text(
+        f"# roads\n\n[data]({BASE}roads/data.parquet) and [gone]({BASE}roads/gone.parquet).\n\n"
+        f"```sql\nSELECT count(*) AS n FROM read_parquet('{BASE}roads/data.parquet')\n```\n"
+        f"```python\nimport duckdb\nprint(duckdb.sql(\"SELECT 7 FROM '{BASE}roads/data.parquet' LIMIT 1\").fetchall())\n```\n"
+        f"<!-- claim check: SELECT * FROM read_parquet('{BASE}roads/data.parquet') WHERE n > 5 -->\n"
+    )
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--base-url", BASE)
+    assert facts["base_url"] == BASE
+    sql, py = [q for q in facts["queries"] if q["doc"] == "README.md"]
+    assert sql["rows"] == [["5"]] and "7" in py["stdout"]
+    assert BASE in sql["code"]
+    [check] = [c for c in facts["claim_checks"] if c["doc"] == "README.md"]
+    assert check["claim_holds"] is True
+    broken = {b["target"] for b in facts["links"]["broken"]}
+    assert str(catalog / "roads" / "gone.parquet") in broken
+    assert str(catalog / "roads" / "data.parquet") not in broken
+
+
+def test_base_url_stays_inside_the_catalog(facts_mod, monkeypatch, tmp_path):
+    monkeypatch.setattr(facts_mod, "BASE_URL", BASE)
+    monkeypatch.setattr(facts_mod, "LOCAL_ROOT", str(tmp_path))
+    assert facts_mod.to_local(BASE + "a%20b.md#part") == str(tmp_path / "a b.md")
+    assert facts_mod.to_local(BASE.rstrip("/")) == str(tmp_path)
+    for url in (BASE + "../../etc/passwd", BASE + "%2e%2e/secret", "https://data.example.org/me/cat-two/x"):
+        assert facts_mod.to_local(url) == url
+
+
+def test_base_url_needs_a_local_catalog(facts_mod, tmp_path):
+    with pytest.raises(SystemExit):
+        facts_mod.main(["https://h.example/catalog.json", "--out", str(tmp_path / "out"), "--base-url", BASE])
+
+
+def test_repeated_thumbnail_missing_links_and_raw_pages(facts_mod, catalog, tmp_path):
+    (catalog / "rivers" / "thumbnail.png").write_bytes((catalog / "roads" / "thumbnail.png").read_bytes())
+    raw = "https://data.source.coop/me/cat"
+    (catalog / "roads" / "README.md").write_text(f"# r\n[a]({raw}/roads/) [b]({raw}/roads/README.md) [c]({raw}/roads/data.parquet) [d](https://source.coop/me/cat)\n")
+    alternate = {"rel": "alternate", "href": "./x", "type": "application/json"}
+    edit_json(catalog / "catalog.json", lambda o: o["links"].append(alternate))
+    facts = collect(facts_mod, catalog, tmp_path / "out", "--no-links", "--no-code")
+    assert [t["nodes"] for t in facts["shared_thumbnails"]] == [["roads", "rivers"]]
+    nodes = {n["path"]: n for n in facts["nodes"]}
+    assert nodes[""]["navigation_links_missing"] == ["alternate", "issues", "about"]
+    assert nodes["roads"]["raw_host_links"] == [f"{raw}/roads/", f"{raw}/roads/README.md"]
+    assert facts["tools"]["duckdb"] == duckdb.__version__
