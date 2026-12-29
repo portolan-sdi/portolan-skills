@@ -130,8 +130,8 @@ await page.mouse.move(0, 0);
 const type = await page.evaluate(() => {
   const b = getComputedStyle(document.body);
   const h1 = document.querySelector('h1');
-  const link = [...document.querySelectorAll('a')].find(a =>
-    a.innerText.trim().length > 3 && !a.closest('.maplibregl-map') && !a.closest('header'));
+  // A link inside a description. Buttons and tiles are links with other colors.
+  const link = document.querySelector('.styled-description a');
   return {
     bodyFont: b.fontFamily,
     bodyBg: b.backgroundColor,
@@ -148,7 +148,7 @@ if (type.linkColor) {
     `${type.linkColor} (${type.linkText})`);
 }
 else {
-  skip('prose links use the brand color', 'no prose link on the page to sample');
+  skip('prose links use the brand color', 'the root description has no link to sample');
 }
 
 // ---------- 4. Provenance links ----------
