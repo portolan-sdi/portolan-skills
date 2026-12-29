@@ -46,7 +46,9 @@ If you do not have a repository checkout, omit `--repo`. The script needs networ
 
 The script writes `$OUT/facts.json` and saves copies of the documents and images. Read the facts and the documents at each node's `README.md.saved` and `AGENTS.md.saved` paths so your quotes match the collected evidence. Thumbnails are under `$OUT/thumbnails/`, and the logo is at `$OUT/icon.*`.
 
-Because the script executes SQL and Python from the catalog's documents, run it on a disposable machine, such as a CI runner. It installs Python dependencies with `uv`. If you also need to run shell blocks, add `--run-shell`. Read any remaining blocks listed in `code_blocks_not_run` yourself.
+Because the script executes SQL and Python from the catalog's documents, run it on a disposable machine, such as a CI runner. When you grade a local catalog, that code works on a copy of the files, so it does not change your catalog. The copy holds at most 2 GB, smallest files first, and links to the larger files. Code can still change a linked file. The script compares the size and the modification time of every file after each block, prints a warning, and lists each change in `catalog_files_changed`. The copy does not protect files outside the catalog.
+
+The script installs Python dependencies with `uv`. If you also need to run shell blocks, add `--run-shell`. Read any remaining blocks listed in `code_blocks_not_run` yourself.
 
 To run the collector in the CI of another repository, give `uv` the address of the script at one commit of this repository. The facts then change only when you change the commit:
 
@@ -64,7 +66,10 @@ Check whether a failure comes from the catalog or your environment before you gr
 - Report links in `links.broken` as failures, but leave `links.refused` and `links.unreachable` unverified.
 - If a code block has `environment_error: true`, exclude its failure from the grade.
 - A claim check with `claim_holds: null` did not run. Its claim is unverified, not contradicted. `summary.claim_checks_errored` counts these checks.
-- An entry with `not_checked` or `error` in place of a result says nothing about the catalog.
+- An entry with `not_checked` or `error` in place of a result says nothing about the catalog. The same applies to a fact that is not in `facts.json`.
+- `facts_errors` on a node lists metadata that is malformed and that the script left out. rashid reports the fault itself. Treat the facts that depend on this metadata as unverified.
+- If `rashid.version_differs` is true, name the version in `conformance.rashid_version`, and say in the report that the rules can differ from the ones that the rubric describes.
+- If `catalog_files_changed` is not empty, tell the user first. A documented block changed the user's files.
 - `similarity_coverage` says how many pairs of documents were compared. If `pairs_compared` is lower than `pairs`, do not conclude that the other documents differ.
 - If `rashid.error` is set, mark the report incomplete and apply the rubric's grade limit.
 

@@ -72,11 +72,18 @@ SKILLS = {
     "sourcecoop": ["portolan", "rashid", "source-coop", "aws", "gh", "curl"],
 }
 
+# These skills can run without the tool, but use the installed copy when there is one.
+OPTIONAL = {"catalog-grader": ["rashid"]}
+WAIT = 30
 
-def output(argv: list[str]) -> str:
+
+def output(argv: list[str]) -> str | None:
+    """Return what a command prints, or None when it does not answer in time."""
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+        run = subprocess.run(argv, capture_output=True, text=True, timeout=WAIT)
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError:
         return ""
     return run.stdout + run.stderr if run.returncode == 0 else ""
 
@@ -92,14 +99,18 @@ def tool_line(tool: str) -> str:
         return f"{'MISSING':8} {tool}: to install it, {install if install.startswith(('see', 'use')) else f'run `{install}`'}"
     if not pin:
         return f"{'OK':8} {tool}"
-    found = re.search(r"\d+\.\d+\.\d+", output([tool, "--version"]))
+    printed = output([tool, "--version"])
+    if printed is None:
+        return f"{'UNKNOWN':8} {tool}: `{tool} --version` did not answer in {WAIT} seconds. The skill describes {PINS[pin]}."
+    found = re.search(r"\d+\.\d+\.\d+", printed)
     if not found:
         return f"{'UNKNOWN':8} {tool}: `{tool} --version` printed no version. The skill describes {PINS[pin]}."
     version = found.group(0)
     state = compare(version, PINS[pin])
     if state == "OK" or (minimum and state == "NEWER"):
         return f"{'OK':8} {tool} {version}"
-    advice = "Upgrade the tool." if state == "OLD" else f"The skill can be out of date. Check `{tool} --help` before you use a command."
+    upgrade = f"run `{install}=={PINS[pin]}`" if install.startswith("uv tool install") else install
+    advice = f"To upgrade, {upgrade}." if state == "OLD" else f"The skill can be out of date. Check `{tool} --help` before you use a command."
     return f"{state:8} {tool} {version}: the skill describes {PINS[pin]}{' or later' if minimum else ''}. {advice}"
 
 
@@ -114,7 +125,7 @@ def plugin_commit(script: Path) -> str | None:
         ours = json.loads((root / ".claude-plugin" / "plugin.json").read_text())["name"] == "portolan"
     except (OSError, ValueError, KeyError):
         return None
-    return output(["git", "-C", str(root), "rev-parse", "HEAD"]).strip() or None if ours else None
+    return (output(["git", "-C", str(root), "rev-parse", "HEAD"]) or "").strip() or None if ours else None
 
 
 def plugin_line(installed: str | None, latest: str | None) -> str:
@@ -133,10 +144,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skill", choices=sorted(SKILLS), help="check only the tools of this skill")
     parser.add_argument("--offline", action="store_true", help="do not ask GitHub for the newest commit")
     args = parser.parse_args(argv)
-    latest = None if args.offline else output(["git", "ls-remote", REPOSITORY, "refs/heads/main"]).split("\t")[0] or None
+    latest = None if args.offline else (output(["git", "ls-remote", REPOSITORY, "refs/heads/main"]) or "").split("\t")[0] or None
     print(plugin_line(plugin_commit(Path(__file__)), latest))
     for tool in SKILLS[args.skill] if args.skill else TOOLS:
         print(tool_line(tool))
+    for tool in OPTIONAL.get(args.skill, []):
+        if shutil.which(tool):
+            print(tool_line(tool))
     print(f"The skills describe the specification at {SPEC}")
     return 0
 

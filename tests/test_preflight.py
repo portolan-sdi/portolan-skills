@@ -76,6 +76,29 @@ def test_unreadable_version(preflight, tools, capsys):
     assert re.search(r"^UNKNOWN +portolan", report(preflight, capsys, "--skill", "portolan-cli"), re.M)
 
 
+def test_a_tool_that_hangs(preflight, tools, capsys, monkeypatch, tmp_path):
+    (tmp_path / "bin" / "portolan").write_text("#!/bin/sh\nexec /bin/sleep 20\n")
+    (tmp_path / "bin" / "portolan").chmod(0o755)
+    monkeypatch.setattr(preflight, "WAIT", 1)
+    out = report(preflight, capsys, "--skill", "portolan-cli")
+    assert re.search(r"^UNKNOWN +portolan: .*did not answer", out, re.M)
+    assert "printed no version" not in out
+
+
+def test_an_old_tool_gets_a_command(preflight, tools, capsys):
+    tools("portolan", "portolan, version 0.1.0")
+    tools("node", "v1.0.0")
+    out = report(preflight, capsys)
+    assert f"run `uv tool install portolan-cli=={preflight.PINS['portolan-cli']}`" in out
+    assert "To upgrade, see https://nodejs.org" in out
+
+
+def test_the_grader_reports_an_installed_rashid(preflight, tools, capsys):
+    assert "rashid" not in report(preflight, capsys, "--skill", "catalog-grader")
+    tools("rashid", "rashid, version 0.1.0")
+    assert re.search(r"^OLD +rashid 0\.1\.0", report(preflight, capsys, "--skill", "catalog-grader"), re.M)
+
+
 def test_every_skill_and_pin_is_known(preflight):
     assert set(preflight.SKILLS) >= {p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md")}
     assert {t for needed in preflight.SKILLS.values() for t in needed} <= set(preflight.TOOLS)
